@@ -22,7 +22,7 @@ from .credentials import peer_key
 from .models import ChangeOutcome, OutgoingState, Peer, ReplicaRecord, SyncedRecord
 from .reconcile import (
     CABLE_ENDS, CABLE_TERMINALS, DEFERRED_ADDRESS_FIELDS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
-    serialize_inventory, snapshot,
+    save_inventory_record, serialize_inventory, snapshot,
 )
 from .transport import wire_id
 from .views import MAX_BATCH_BYTES, MAX_CHANGES, fail, relay_response
@@ -284,8 +284,7 @@ def accept_pull(source, master, data, local):
                         accepted_values = accepted_values | dict.fromkeys(missing_addresses)
                         staged = True
                     assign_snapshot(obj, model, accepted_values, relations, local)
-                    obj.full_clean()
-                    obj.save()
+                    save_inventory_record(obj)
                     target = model, obj.pk
                 if shared:
                     ReplicaRecord.objects.update_or_create(identity=identity, master=master, defaults={

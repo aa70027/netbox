@@ -22,6 +22,9 @@ RACK_DIMENSIONS = (
     'width', 'u_height', 'starting_unit', 'desc_units', 'outer_width', 'outer_height', 'outer_depth',
     'outer_unit', 'mounting_depth', 'weight', 'max_weight', 'weight_unit',
 )
+TEMPLATE_FIELDS = ('name', 'label', 'description')
+TEMPLATE_OWNERS = {'device_type': 'dcim.devicetype', 'module_type': 'dcim.moduletype'}
+
 MODELS = {
     'tenancy.tenantgroup': (
         ('name', 'slug', 'description'), {'parent': 'tenancy.tenantgroup'},
@@ -59,6 +62,40 @@ MODELS = {
         ('model', 'part_number', 'description', 'weight', 'weight_unit', 'airflow', 'cooling_method', 'end_of_life'),
         {'manufacturer': 'dcim.manufacturer'},
     ),
+    'dcim.modulebaytype': (
+        ('name', 'slug', 'description', 'color'), {'manufacturer': 'dcim.manufacturer'},
+    ),
+    'dcim.consoleporttemplate': ((*TEMPLATE_FIELDS, 'type'), TEMPLATE_OWNERS),
+    'dcim.consoleserverporttemplate': ((*TEMPLATE_FIELDS, 'type'), TEMPLATE_OWNERS),
+    'dcim.powerporttemplate': ((*TEMPLATE_FIELDS, 'type', 'maximum_draw', 'allocated_draw'), TEMPLATE_OWNERS),
+    'dcim.poweroutlettemplate': (
+        (*TEMPLATE_FIELDS, 'type', 'color', 'feed_leg'), TEMPLATE_OWNERS | {'power_port': 'dcim.powerporttemplate'},
+    ),
+    'dcim.coolingintaketemplate': (
+        (*TEMPLATE_FIELDS, 'type', 'diameter', 'diameter_unit', 'max_flow', 'max_flow_unit'), TEMPLATE_OWNERS,
+    ),
+    'dcim.coolingoutflowtemplate': (
+        (*TEMPLATE_FIELDS, 'type', 'diameter', 'diameter_unit'),
+        TEMPLATE_OWNERS | {'cooling_intake': 'dcim.coolingintaketemplate'},
+    ),
+    'dcim.interfacetemplate': (
+        (*TEMPLATE_FIELDS, 'type', 'channels', 'channel_id', 'enabled', 'mgmt_only', 'poe_mode', 'poe_type', 'rf_role'),
+        TEMPLATE_OWNERS | {'parent': 'dcim.interfacetemplate', 'bridge': 'dcim.interfacetemplate'},
+    ),
+    'dcim.frontporttemplate': ((*TEMPLATE_FIELDS, 'type', 'color', 'positions'), TEMPLATE_OWNERS),
+    'dcim.rearporttemplate': ((*TEMPLATE_FIELDS, 'type', 'color', 'positions'), TEMPLATE_OWNERS),
+    'dcim.porttemplatemapping': (
+        ('front_port_position', 'rear_port_position'),
+        TEMPLATE_OWNERS | {'front_port': 'dcim.frontporttemplate', 'rear_port': 'dcim.rearporttemplate'},
+    ),
+    'dcim.modulebaytemplate': ((*TEMPLATE_FIELDS, 'position', 'enabled'), TEMPLATE_OWNERS),
+    'dcim.devicebaytemplate': ((*TEMPLATE_FIELDS, 'enabled'), {'device_type': 'dcim.devicetype'}),
+    'dcim.modulebaytemplate_module_bay_types': (
+        (), {'modulebaytemplate': 'dcim.modulebaytemplate', 'modulebaytype': 'dcim.modulebaytype'},
+    ),
+    'dcim.moduletype_module_bay_types': (
+        (), {'moduletype': 'dcim.moduletype', 'modulebaytype': 'dcim.modulebaytype'},
+    ),
     'virtualization.clustertype': (('name', 'slug', 'description'), {}),
     'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
     'virtualization.cluster': (
@@ -82,6 +119,17 @@ MODELS = {
     'dcim.module': (
         ('status', 'serial', 'asset_tag', 'description'),
         {'device': 'dcim.device', 'module_bay': 'dcim.modulebay', 'module_type': 'dcim.moduletype'},
+    ),
+    'dcim.modulebay_module_bay_types': (
+        (), {'modulebay': 'dcim.modulebay', 'modulebaytype': 'dcim.modulebaytype'},
+    ),
+    'dcim.coolingintake': (
+        ('name', 'label', 'description', 'type', 'diameter', 'diameter_unit', 'max_flow', 'max_flow_unit'),
+        {'device': 'dcim.device', 'module': 'dcim.module'},
+    ),
+    'dcim.coolingoutflow': (
+        ('name', 'label', 'description', 'type', 'diameter', 'diameter_unit'),
+        {'device': 'dcim.device', 'module': 'dcim.module', 'cooling_intake': 'dcim.coolingintake'},
     ),
     'dcim.devicebay': (
         ('name', 'label', 'description', 'enabled'), {'device': 'dcim.device', 'installed_device': 'dcim.device'},
@@ -214,6 +262,10 @@ MODELS = {
     ),
 }
 
+def is_template_owner(model, field):
+    return field in TEMPLATE_OWNERS and (model.endswith('template') or model == 'dcim.porttemplatemapping')
+
+
 DEFERRED_ADDRESS_FIELDS = {
     'dcim.device': frozenset({'primary_ip4', 'primary_ip6', 'oob_ip'}),
     'virtualization.virtualmachine': frozenset({'primary_ip4', 'primary_ip6'}),
@@ -299,7 +351,7 @@ def snapshot(record, fields, relations):
         return {'unsupported_relationship': {'model': record._meta.label_lower}}
 
 
-def resolve_reference(identity, label, peer):
+def resolve_reference(identity, label, peer, *, allow_catalog=True):
     if not isinstance(identity, str):
         raise ValidationError('Expected a network-wide record ID.')
     try:
@@ -311,7 +363,9 @@ def resolve_reference(identity, label, peer):
     if not target:
         raise MissingDependency('Unresolved relationship.')
     if target.owner_id != peer.pk and not (
-        peer.two_way and (peer.can_edit_other_sites or peer.share_inventory and target.model in SHARED_CATALOG_MODELS)
+        peer.two_way and (
+            peer.can_edit_other_sites or allow_catalog and peer.share_inventory and target.model in SHARED_CATALOG_MODELS
+        )
     ):
         raise ValidationError('Relationship outside site scope.')
     record = record_model(target.model).objects.select_for_update(of=('self',)).filter(pk=target.local_id).first()
@@ -358,10 +412,20 @@ def incoming_values(change, fields, relations, model, peer, *, omit=()):
             if value is None and model._meta.get_field(field).null:
                 values[f'{field}_id'] = None
             else:
-                values[f'{field}_id'] = resolve_reference(value, relations[field], peer).pk
+                values[f'{field}_id'] = resolve_reference(
+                    value, relations[field], peer, allow_catalog=not is_template_owner(change.model, field),
+                ).pk
         else:
             values[field] = deserialize_scalar(model, field, value)
     return values
+
+
+def save_inventory_record(obj):
+    if obj._state.adding and obj._meta.label_lower in ('dcim.device', 'dcim.module'):
+        # The source sends actual components separately, including changes made after instantiation.
+        obj._disable_replication = True
+    obj.full_clean()
+    obj.save()
 
 
 def delete_record(obj):
@@ -464,8 +528,7 @@ def apply_change(change, *, resolve=False):
                     staged = True
                 for field, value in values.items():
                     setattr(obj, field, value)
-                obj.full_clean()
-                obj.save()
+                save_inventory_record(obj)
                 mapping.local_id = obj.pk
                 mapping.snapshot = snapshot(obj, fields, relations)
             mapping.revision = change.revision

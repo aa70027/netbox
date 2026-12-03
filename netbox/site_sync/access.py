@@ -33,12 +33,13 @@ def protect_readonly_replica(sender, instance, using, raw=False, **kwargs):
 def protect_readonly_scope(sender, instance, using, raw=False, **kwargs):
     if raw or _importing.get() or getattr(settings, 'SITE_SYNC_MODE', 'standalone') != 'slave':
         return
-    from .reconcile import CABLE_ENDS, GENERIC_RELATIONS, MODELS, SHARED_CATALOG_MODELS
+    from .reconcile import CABLE_ENDS, GENERIC_RELATIONS, MODELS, SHARED_CATALOG_MODELS, is_template_owner
 
     label = sender._meta.label_lower
     scope = [
         (model, getattr(instance, f'{field}_id'))
-        for field, model in MODELS[label][1].items() if model not in SHARED_CATALOG_MODELS
+        for field, model in MODELS[label][1].items()
+        if model not in SHARED_CATALOG_MODELS or is_template_owner(label, field)
     ]
     for attribute, _ in GENERIC_RELATIONS.get(label, {}).values():
         if target := getattr(instance, attribute):
@@ -79,6 +80,7 @@ def register_replica_guards():
         pre_delete.connect(protect_readonly_replica, sender=model, dispatch_uid=f'site-sync-delete-{model}')
     for model in (
         'dcim.interface_wireless_lans', 'dcim.interface_tagged_vlans', 'virtualization.vminterface_tagged_vlans',
-        'ipam.vrf_import_targets', 'ipam.vrf_export_targets',
+        'ipam.vrf_import_targets', 'ipam.vrf_export_targets', 'dcim.modulebay_module_bay_types',
+        'dcim.modulebaytemplate_module_bay_types', 'dcim.moduletype_module_bay_types',
     ):
         m2m_changed.connect(protect_membership, sender=model, dispatch_uid=f'site-sync-membership-{model}')
