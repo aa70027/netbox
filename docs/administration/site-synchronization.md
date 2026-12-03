@@ -22,7 +22,7 @@ The synchronization registry explicitly lists supported operational fields. User
 
 ## Custom field values
 
-Set `SITE_SYNC_CUSTOM_FIELDS` on each participating installation to map supported model labels to the names of operational custom fields to synchronize. For example, `{'dcim.device': ('operational_reference',)}` enables that value on devices. The destination requires an active custom field of the same name and type. Unlisted values remain local. Object, multi-object and JSON custom field values remain local. Enable this feature after upgrading the participating installations.
+Set `SITE_SYNC_CUSTOM_FIELDS` on each participating installation to map supported model labels to the names of operational custom fields to synchronize. For example, `{'dcim.device': ('operational_reference',)}` enables that value on devices. The destination requires an active custom field of the same name and type. Unlisted values remain local. JSON values are limited to 16 levels and 4,096 values. Object and multi-object values are sent as synchronization IDs and require an eligible, synchronized target of the same model on the destination. Enable this feature after upgrading the participating installations.
 
 ## Rack reservations
 

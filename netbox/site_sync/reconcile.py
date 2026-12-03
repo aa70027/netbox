@@ -357,7 +357,7 @@ def source_reference(label, local_id):
 def serialize_inventory(record, fields, relations, reference, label=None):
     label = label or record._meta.label_lower
     values = {name: scalar(record, name) for name in fields}
-    if custom_fields := export_values(record):
+    if custom_fields := export_values(record, reference, MODELS):
         values[WIRE_FIELD] = custom_fields
     if label == 'virtualization.virtualmachine' and record.virtualdisks.exists():
         # NetBox derives the aggregate from VirtualDisk records. Synchronize only legacy standalone values.
@@ -592,7 +592,9 @@ def apply_change(change, *, resolve=False):
                 for field, value in values.items():
                     setattr(obj, field, value)
                 if WIRE_FIELD in change.values:
-                    obj.custom_field_data = merge_values(obj, change.values[WIRE_FIELD])
+                    obj.custom_field_data = merge_values(
+                        obj, change.values[WIRE_FIELD], lambda identity, label: resolve_reference(identity, label, peer), MODELS,
+                    )
                 save_inventory_record(obj)
                 mapping.local_id = obj.pk
                 mapping.snapshot = snapshot(obj, fields, relations)

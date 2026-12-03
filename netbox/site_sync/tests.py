@@ -96,6 +96,16 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([scalar]).status_code, 202)
         self.assertEqual(IncomingChange.objects.get().values, scalar['values'])
 
+    def test_custom_field_payload_accepts_json_and_synchronized_object_ids(self):
+        target = str(uuid4())
+        change = self.change | {'values': {'custom_fields': {
+            'payload': ['json', {'status': 'ready', 'ports': [1, 2]}],
+            'related': ['object', ['dcim.site', target]],
+            'related_many': ['multiobject', ['dcim.site', [target]]],
+        }}}
+        self.assertEqual(self.send([change]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, change['values'])
+
     def test_rack_reservation_receipt_accepts_units_and_excludes_user_ids(self):
         reservation = self.change | {'model': 'dcim.rackreservation', 'values': {'units': [2, 4]}}
         self.assertEqual(self.send([reservation | {'values': {'units': [2, 2]}}]).status_code, 400)

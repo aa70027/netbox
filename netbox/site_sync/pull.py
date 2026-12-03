@@ -19,7 +19,7 @@ from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope
 
 from .access import importing_replica
 from .credentials import peer_key
-from .custom_fields import WIRE_FIELD, merge_values
+from .custom_fields import WIRE_FIELD, merge_values, validate_payload
 from .models import ChangeOutcome, OutgoingState, Peer, ReplicaRecord, SyncedRecord
 from .reconcile import (
     CABLE_ENDS, CABLE_TERMINALS, DEFERRED_ADDRESS_FIELDS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
@@ -135,6 +135,11 @@ def receive_pull(request):
                     for field, value in current.items() if field != WIRE_FIELD
                 ):
                     continue
+                if WIRE_FIELD in current:
+                    try:
+                        validate_payload(current[WIRE_FIELD])
+                    except ValidationError:
+                        continue
                 if obj and current != mapping.snapshot:
                     mapping.revision = uuid4()
                     mapping.generation += 1
@@ -206,7 +211,7 @@ def assign_snapshot(obj, model, values, relations, local):
     generic = GENERIC_RELATIONS.get(model, {})
     for field, value in values.items():
         if field == WIRE_FIELD:
-            obj.custom_field_data = merge_values(obj, value)
+            obj.custom_field_data = merge_values(obj, value, lambda identity, label: local_reference(local, identity, (label,)), MODELS)
         elif field in relations:
             related = local_reference(local, value, (relations[field],)) if value is not None else None
             setattr(obj, f'{field}_id', related.pk if related else None)
