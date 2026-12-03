@@ -10,6 +10,7 @@ from netbox.graphql.schema import schema
 from netbox.graphql.views import NetBoxGraphQLView
 from netbox.plugins.urls import plugin_api_patterns, plugin_patterns
 from netbox.views import HomeView, MediaView, SearchView, StaticMediaFailureView, htmx
+from site_sync import web as site_sync_web
 from site_sync.views import inbox as site_sync_inbox
 
 _patterns = [
@@ -35,6 +36,11 @@ _patterns = [
     path('virtualization/', include('virtualization.urls')),
     path('vpn/', include('vpn.urls')),
     path('wireless/', include('wireless.urls')),
+
+    path('site-sync/', site_sync_web.report, name='site-sync-report'),
+    path('site-sync/peers/add/', site_sync_web.edit_peer, name='site-sync-peer-add'),
+    path('site-sync/peers/<uuid:identity>/', site_sync_web.edit_peer, name='site-sync-peer-edit'),
+    path('site-sync/conflicts/<uuid:revision>/', site_sync_web.conflict, name='site-sync-conflict'),
 
     # Current user views
     path('user/', include('account.urls')),

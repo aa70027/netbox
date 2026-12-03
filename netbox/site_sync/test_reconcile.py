@@ -7,7 +7,7 @@ from django.db import connection, models
 from django.test import RequestFactory, TransactionTestCase, override_settings
 
 from .models import ChangeOutcome, IncomingChange, OutgoingState, Peer, Receipt
-from .reconcile import apply_change
+from .reconcile import apply_change, resolve_conflict, review_digest
 from .views import inbox
 
 
@@ -84,6 +84,26 @@ class ReconciliationTest(TransactionTestCase):
         call_command('reconcile_site_sync', revision=second.revision, choose='incoming', stdout=StringIO())
         record.refresh_from_db()
         self.assertEqual(record.description, 'Edited in Slave')
+
+    def test_resolution_requires_review_after_an_additional_local_change(self):
+        first = self.change(self.sender, {'name': 'Office', 'slug': 'office'})
+        apply_change(first)
+        obj = FixtureSite.objects.get()
+        obj.description = 'Local version one'
+        obj.save()
+        incoming = self.change(self.sender, {'description': 'Remote'}, first.revision)
+        previously_reviewed = review_digest(apply_change(incoming))
+        obj.description = 'Local version two'
+        obj.save()
+
+        self.assertIsNone(resolve_conflict(incoming.revision, 'incoming', previously_reviewed))
+        outcome = ChangeOutcome.objects.get(change=incoming)
+        self.assertEqual(outcome.current_values['description'], 'Local version two')
+        self.assertIsNone(resolve_conflict(incoming.revision, 'incoming', previously_reviewed))
+        self.assertEqual(
+            resolve_conflict(incoming.revision, 'incoming', review_digest(outcome)).status,
+            ChangeOutcome.Status.APPLIED,
+        )
 
     def test_cross_site_edit_requires_both_permissions_and_delete_is_staged(self):
         original = self.change(self.sender, {'name': 'Office', 'slug': 'office'})

@@ -20701,3 +20701,78 @@ msgstr "دریافت NetBox Enterprise"
 #: netbox/templates/base/base.html
 msgid "No results found"
 msgstr "نتیجه‌ای یافت نشد"
+
+msgid "Site synchronization"
+msgstr "همگام‌سازی سایت‌ها"
+
+msgid "Site identifier"
+msgstr "شناسهٔ سایت"
+
+msgid "From date"
+msgstr "از تاریخ"
+
+msgid "To date"
+msgstr "تا تاریخ"
+
+msgid "Direction"
+msgstr "جهت ارتباط"
+
+msgid "One-way"
+msgstr "یک‌طرفه"
+
+msgid "Two-way"
+msgstr "دوطرفه"
+
+msgid "Received batches"
+msgstr "بسته‌های دریافتی"
+
+msgid "Conflicts"
+msgstr "تعارض‌ها"
+
+msgid "Records"
+msgstr "رکوردها"
+
+msgid "Revision"
+msgstr "شناسهٔ تغییر"
+
+msgid "Register site"
+msgstr "ثبت سایت"
+
+msgid "Synchronization site"
+msgstr "سایت همگام‌سازی"
+
+msgid "Can edit records owned by other sites"
+msgstr "اجازهٔ ویرایش رکوردهای سایر سایت‌ها"
+
+msgid "Cross-site editing requires two-way synchronization."
+msgstr "ویرایش رکوردهای سایر سایت‌ها به همگام‌سازی دوطرفه نیاز دارد."
+
+msgid "Synchronization site saved."
+msgstr "سایت همگام‌سازی ذخیره شد."
+
+msgid "A signing key is configured for this site."
+msgstr "کلید امضای این سایت تنظیم شده است."
+
+msgid "Review synchronization conflict"
+msgstr "بررسی تعارض همگام‌سازی"
+
+msgid "Current record"
+msgstr "رکورد فعلی"
+
+msgid "Incoming change"
+msgstr "تغییر دریافتی"
+
+msgid "Apply incoming change"
+msgstr "اعمال تغییر دریافتی"
+
+msgid "Keep current record"
+msgstr "حفظ رکورد فعلی"
+
+msgid "The conflict is no longer available."
+msgstr "این تعارض دیگر در دسترس نیست."
+
+msgid "Conflict decision saved."
+msgstr "تصمیم تعارض ذخیره شد."
+
+msgid "Review the current record again before applying the incoming change."
+msgstr "پیش از اعمال تغییر دریافتی، رکورد فعلی را دوباره بررسی کنید."

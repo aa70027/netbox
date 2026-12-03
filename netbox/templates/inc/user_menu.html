@@ -49,6 +49,11 @@
       <a href="{% url 'account:usertoken_list' %}" class="dropdown-item">
         <i class="dropdown-item-icon mdi mdi-key" aria-hidden="true"></i> {% trans "API Tokens" %}
       </a>
+      {% if request.user.is_superuser and settings.SITE_SYNC_MODE == 'master' %}
+        <a href="{% url 'site-sync-report' %}" class="dropdown-item">
+          <i class="dropdown-item-icon mdi mdi-sync" aria-hidden="true"></i> {% translate "Site synchronization" %}
+        </a>
+      {% endif %}
       <hr class="dropdown-divider" />
       <a href="{% url 'logout' %}" hx-disable="true" class="dropdown-item">
         <i class="dropdown-item-icon mdi mdi-logout-variant" aria-hidden="true"></i> {% trans "Log Out" %}

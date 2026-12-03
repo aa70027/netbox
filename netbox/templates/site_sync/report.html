@@ -1,0 +1,59 @@
+{% extends 'base/layout.html' %}
+{% load i18n %}
+{% block title %}{% translate "Site synchronization" %}{% endblock %}
+{% block page %}
+<div class="container-xl">
+  <h1>{% translate "Site synchronization" %}</h1>
+  <nav class="nav nav-tabs mb-3" aria-label="{% translate 'Site synchronization' %}">
+    <a class="nav-link{% if tab == 'receipts' %} active{% endif %}" href="?tab=receipts">{% translate "Received batches" %}</a>
+    <a class="nav-link{% if tab == 'errors' %} active{% endif %}" href="?tab=errors">{% translate "Errors" %}</a>
+    <a class="nav-link{% if tab == 'conflicts' %} active{% endif %}" href="?tab=conflicts">{% translate "Conflicts" %}</a>
+    <a class="nav-link{% if tab == 'peers' %} active{% endif %}" href="?tab=peers">{% translate "Sites" %}</a>
+  </nav>
+  <form method="get" class="mb-3">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    {{ filters.as_div }}
+    <button type="submit" class="btn btn-primary">{% translate "Apply" %}</button>
+    {% if tab == 'receipts' %}
+      <button class="btn btn-outline-primary" name="format" value="csv">{% translate "Export" %} CSV</button>
+    {% elif tab == 'peers' %}
+      <a class="btn btn-outline-primary" href="{% url 'site-sync-peer-add' %}">{% translate "Register site" %}</a>
+    {% endif %}
+  </form>
+  <div class="card table-responsive">
+    <table class="table card-table">
+      <thead>
+        {% if tab == 'receipts' %}
+          <tr><th>{% translate "Date" %}</th><th>{% translate "Site" %}</th><th>{% translate "Direction" %}</th><th>{% translate "Records" %}</th></tr>
+        {% elif tab == 'errors' %}
+          <tr><th>{% translate "Date" %}</th><th>{% translate "Site identifier" %}</th><th>{% translate "Error" %}</th></tr>
+        {% elif tab == 'conflicts' %}
+          <tr><th>{% translate "Date" %}</th><th>{% translate "Site" %}</th><th>{% translate "Object Type" %}</th><th>{% translate "Revision" %}</th></tr>
+        {% else %}
+          <tr><th>{% translate "Name" %}</th><th>{% translate "Site identifier" %}</th><th>{% translate "Direction" %}</th><th>{% translate "Enabled" %}</th><th>{% translate "Created" %}</th><th>{% translate "Updated" %}</th></tr>
+        {% endif %}
+      </thead>
+      <tbody>
+      {% for row in page_obj %}
+        {% if tab == 'receipts' %}
+          <tr><td>{{ row.received }}</td><td>{{ row.peer.name }}</td><td>{% if row.two_way %}{% translate "Two-way" %}{% else %}{% translate "One-way" %}{% endif %}</td><td>{{ row.record_count }}</td></tr>
+        {% elif tab == 'errors' %}
+          <tr><td>{{ row.occurred }}</td><td><code>{{ row.sender|default:"—" }}</code></td><td><code>{{ row.code }}</code></td></tr>
+        {% elif tab == 'conflicts' %}
+          <tr><td>{{ row.change.receipt.received }}</td><td>{{ row.change.receipt.peer.name }}</td><td>{{ row.change.model }}</td><td><a href="{% url 'site-sync-conflict' row.change.revision %}">{{ row.change.revision }}</a></td></tr>
+        {% else %}
+          <tr><td><a href="{% url 'site-sync-peer-edit' row.identity %}">{{ row.name }}</a></td><td><code>{{ row.identity }}</code></td><td>{% if row.two_way %}{% translate "Two-way" %}{% else %}{% translate "One-way" %}{% endif %}</td><td>{% if row.enabled %}{% translate "Yes" %}{% else %}{% translate "No" %}{% endif %}</td><td>{{ row.created }}</td><td>{{ row.updated }}</td></tr>
+        {% endif %}
+      {% empty %}
+        <tr><td colspan="6">{% translate "No results found" %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <nav class="my-3">
+    {% if page_obj.has_previous %}<a href="?{{ query }}&amp;page={{ page_obj.previous_page_number }}">{% translate "Previous" %}</a>{% endif %}
+    <span>{{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a href="?{{ query }}&amp;page={{ page_obj.next_page_number }}">{% translate "Next" %}</a>{% endif %}
+  </nav>
+</div>
+{% endblock %}

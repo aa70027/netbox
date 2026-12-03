@@ -1,4 +1,6 @@
+import json
 from decimal import Decimal
+from hashlib import sha256
 from uuid import UUID
 
 from django.apps import apps
@@ -8,7 +10,7 @@ from django.utils import timezone
 
 from core.site_sync import RevisionDecision, evaluate_revision
 
-from .models import ChangeOutcome, Peer, SyncedRecord
+from .models import ChangeOutcome, IncomingChange, Peer, SyncedRecord
 
 Status = ChangeOutcome.Status
 
@@ -198,3 +200,44 @@ def apply_change(change, *, resolve=False):
     return ChangeOutcome.objects.update_or_create(change=change, defaults={
         'status': Status.APPLIED, 'reason': '', 'resolved_at': timezone.now() if resolve else None,
     })[0]
+
+
+class ConflictResolutionError(ValueError):
+    pass
+
+
+def review_digest(outcome):
+    content = json.dumps([str(outcome.current_revision), outcome.current_values], sort_keys=True)
+    return sha256(content.encode()).hexdigest()
+
+
+@transaction.atomic
+def resolve_conflict(revision, choice, review=None):
+    change = IncomingChange.objects.select_related('receipt__peer').filter(revision=revision).first()
+    if change is None:
+        raise ConflictResolutionError('Unknown synchronization revision.')
+    Peer.objects.select_for_update().get(pk=change.receipt.peer_id)
+    outcome = ChangeOutcome.objects.select_for_update().filter(change=change).first()
+    if outcome is None or outcome.status != ChangeOutcome.Status.CONFLICT:
+        raise ConflictResolutionError('This revision has no unresolved conflict.')
+    if review is not None and review != review_digest(outcome):
+        return None
+    if choice == 'current':
+        outcome.status = ChangeOutcome.Status.DISCARDED
+        outcome.resolved_at = timezone.now()
+        outcome.save(update_fields=('status', 'resolved_at'))
+        return outcome
+    mapping = SyncedRecord.objects.select_for_update().filter(identity=change.record_id, model=change.model).first()
+    current_revision = mapping.revision if mapping else None
+    current_values = {}
+    if mapping:
+        obj = record_model(mapping.model).objects.select_for_update().filter(pk=mapping.local_id).first()
+        if obj:
+            current_values = snapshot(obj, *MODELS[change.model])
+    if current_revision != outcome.current_revision or current_values != outcome.current_values:
+        outcome.current_revision = current_revision
+        outcome.current_values = current_values
+        outcome.reason = 'changed_since_review'
+        outcome.save(update_fields=('current_revision', 'current_values', 'reason'))
+        return None
+    return apply_change(change, resolve=True)
