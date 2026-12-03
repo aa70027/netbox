@@ -96,6 +96,12 @@ MODELS = {
     'dcim.moduletype_module_bay_types': (
         (), {'moduletype': 'dcim.moduletype', 'modulebaytype': 'dcim.modulebaytype'},
     ),
+    'dcim.inventoryitemrole': (('name', 'slug', 'description', 'color'), {}),
+    'dcim.inventoryitemtemplate': (
+        (*TEMPLATE_FIELDS, 'part_id'),
+        {'device_type': 'dcim.devicetype', 'parent': 'dcim.inventoryitemtemplate',
+         'role': 'dcim.inventoryitemrole', 'manufacturer': 'dcim.manufacturer'},
+    ),
     'virtualization.clustertype': (('name', 'slug', 'description'), {}),
     'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
     'virtualization.cluster': (
@@ -182,6 +188,11 @@ MODELS = {
     'dcim.portmapping': (
         ('front_port_position', 'rear_port_position'),
         {'device': 'dcim.device', 'front_port': 'dcim.frontport', 'rear_port': 'dcim.rearport'},
+    ),
+    'dcim.inventoryitem': (
+        ('name', 'label', 'description', 'part_id', 'status', 'serial', 'asset_tag', 'discovered'),
+        {'device': 'dcim.device', 'parent': 'dcim.inventoryitem', 'role': 'dcim.inventoryitemrole',
+         'manufacturer': 'dcim.manufacturer'},
     ),
     'dcim.powerpanel': (
         ('name', 'description'), {'site': 'dcim.site', 'location': 'dcim.location'},
@@ -280,12 +291,20 @@ CABLE_TERMINALS = (
 SCOPE_MODELS = ('dcim.region', 'dcim.sitegroup', 'dcim.site', 'dcim.location', 'virtualization.cluster')
 SHARED_CATALOG_MODELS = frozenset({
     'dcim.manufacturer', 'dcim.devicerole', 'dcim.devicetype', 'dcim.platform',
-    'dcim.moduletype', 'dcim.rackrole', 'dcim.racktype',
+    'dcim.moduletype', 'dcim.rackrole', 'dcim.racktype', 'dcim.inventoryitemrole',
     'ipam.role', 'ipam.rir', 'tenancy.tenant', 'tenancy.tenantgroup',
     'virtualization.clustertype', 'virtualization.clustergroup',
     'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype', 'circuits.virtualcircuittype',
 })
+INVENTORY_COMPONENTS = (
+    'dcim.consoleport', 'dcim.consoleserverport', 'dcim.coolingintake', 'dcim.coolingoutflow',
+    'dcim.frontport', 'dcim.interface', 'dcim.poweroutlet', 'dcim.powerport', 'dcim.rearport',
+)
 GENERIC_RELATIONS = {
+    'dcim.inventoryitem': {'component': ('component', INVENTORY_COMPONENTS)},
+    'dcim.inventoryitemtemplate': {
+        'component': ('component', tuple(f'{model}template' for model in INVENTORY_COMPONENTS)),
+    },
     'wireless.wirelesslan': {'scope': ('scope', SCOPE_MODELS[:-1])},
     'circuits.circuittermination': {'termination': ('termination', (*SCOPE_MODELS[:-1], 'circuits.providernetwork'))},
     'ipam.ipaddress': {'interface': ('assigned_object', INTERFACE_MODELS)},
