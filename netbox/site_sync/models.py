@@ -44,3 +44,45 @@ class ReceiveError(models.Model):
     sender = models.UUIDField(null=True, db_index=True)
     code = models.CharField(max_length=32)
     occurred = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
+class SyncedRecord(models.Model):
+    """Map a network-wide record ID to the primary key on this installation."""
+
+    identity = models.UUIDField(primary_key=True)
+    owner = models.ForeignKey(Peer, on_delete=models.PROTECT)
+    model = models.CharField(max_length=64)
+    local_id = models.PositiveBigIntegerField()
+    revision = models.UUIDField()
+    snapshot = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('model', 'local_id'), name='site_sync_unique_local_record'),
+        ]
+
+
+class ChangeOutcome(models.Model):
+    class Status(models.TextChoices):
+        APPLIED = 'applied'
+        CONFLICT = 'conflict'
+        REJECTED = 'rejected'
+        PENDING = 'pending'
+        DISCARDED = 'discarded'
+
+    change = models.OneToOneField(IncomingChange, on_delete=models.CASCADE, related_name='outcome')
+    status = models.CharField(max_length=16, choices=Status, db_index=True)
+    reason = models.CharField(max_length=64, blank=True)
+    current_revision = models.UUIDField(null=True)
+    current_values = models.JSONField(default=dict)
+    resolved_at = models.DateTimeField(null=True)
+
+
+class OutgoingState(models.Model):
+    """Store exactly one pending batch and the last acknowledged revisions per destination."""
+
+    recipient = models.UUIDField(primary_key=True)
+    acknowledged = models.JSONField(default=dict)
+    pending_id = models.UUIDField(null=True)
+    pending = models.JSONField(default=list)
+    last_success = models.DateTimeField(null=True)
