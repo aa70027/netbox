@@ -18,6 +18,10 @@ from .models import ChangeOutcome, IncomingChange, Peer, SyncedRecord
 Status = ChangeOutcome.Status
 
 # Explicitly map mutable operational fields. Cross-site relations use record UUIDs, never local PKs.
+RACK_DIMENSIONS = (
+    'width', 'u_height', 'starting_unit', 'desc_units', 'outer_width', 'outer_height', 'outer_depth',
+    'outer_unit', 'mounting_depth', 'weight', 'max_weight', 'weight_unit',
+)
 MODELS = {
     'tenancy.tenantgroup': (
         ('name', 'slug', 'description'), {'parent': 'tenancy.tenantgroup'},
@@ -29,7 +33,7 @@ MODELS = {
         ('name', 'slug', 'description'), {'manufacturer': 'dcim.manufacturer'},
     ),
     'dcim.devicetype': (
-        ('model', 'slug', 'description', 'part_number', 'u_height', 'is_full_depth', 'exclude_from_utilization'),
+        ('model', 'slug', 'description', 'part_number', 'u_height', 'is_full_depth', 'exclude_from_utilization', 'subdevice_role'),
         {'manufacturer': 'dcim.manufacturer', 'default_platform': 'dcim.platform'},
     ),
     'dcim.region': (('name', 'slug', 'description'), {'parent': 'dcim.region'}),
@@ -41,39 +45,64 @@ MODELS = {
     'dcim.location': (
         ('name', 'slug', 'description', 'status'), {'site': 'dcim.site', 'parent': 'dcim.location'},
     ),
+    'dcim.rackgroup': (('name', 'slug', 'description'), {}),
+    'dcim.rackrole': (('name', 'slug', 'description', 'color'), {}),
+    'dcim.racktype': (
+        ('model', 'slug', 'description', 'form_factor', *RACK_DIMENSIONS), {'manufacturer': 'dcim.manufacturer'},
+    ),
     'dcim.rack': (
-        ('name', 'status', 'description', 'facility_id'), {'site': 'dcim.site', 'location': 'dcim.location'},
+        ('name', 'status', 'description', 'facility_id', 'serial', 'asset_tag', 'form_factor', *RACK_DIMENSIONS),
+        {'site': 'dcim.site', 'location': 'dcim.location', 'group': 'dcim.rackgroup', 'role': 'dcim.rackrole',
+         'rack_type': 'dcim.racktype', 'tenant': 'tenancy.tenant'},
+    ),
+    'dcim.moduletype': (
+        ('model', 'part_number', 'description', 'weight', 'weight_unit', 'airflow', 'cooling_method', 'end_of_life'),
+        {'manufacturer': 'dcim.manufacturer'},
     ),
     'dcim.device': (
         ('name', 'serial', 'asset_tag', 'description', 'status', 'position', 'face'),
         {
             'site': 'dcim.site', 'location': 'dcim.location', 'rack': 'dcim.rack', 'role': 'dcim.devicerole',
-            'device_type': 'dcim.devicetype', 'platform': 'dcim.platform',
+            'device_type': 'dcim.devicetype', 'platform': 'dcim.platform', 'tenant': 'tenancy.tenant',
         },
+    ),
+    'dcim.modulebay': (
+        ('name', 'label', 'description', 'position', 'enabled'), {'device': 'dcim.device', 'module': 'dcim.module'},
+    ),
+    'dcim.module': (
+        ('status', 'serial', 'asset_tag', 'description'),
+        {'device': 'dcim.device', 'module_bay': 'dcim.modulebay', 'module_type': 'dcim.moduletype'},
+    ),
+    'dcim.devicebay': (
+        ('name', 'label', 'description', 'enabled'), {'device': 'dcim.device', 'installed_device': 'dcim.device'},
     ),
     'dcim.interface': (
         ('name', 'label', 'description', 'type', 'enabled', 'mgmt_only', 'speed', 'duplex', 'mtu', 'mark_connected'),
-        {'device': 'dcim.device'},
+        {'device': 'dcim.device', 'module': 'dcim.module'},
     ),
     'dcim.consoleport': (
-        ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device'},
+        ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device', 'module': 'dcim.module'},
     ),
     'dcim.consoleserverport': (
-        ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device'},
+        ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device', 'module': 'dcim.module'},
     ),
     'dcim.powerport': (
         ('name', 'label', 'description', 'type', 'maximum_draw', 'allocated_draw', 'mark_connected'),
-        {'device': 'dcim.device'},
+        {'device': 'dcim.device', 'module': 'dcim.module'},
     ),
     'dcim.poweroutlet': (
         ('name', 'label', 'description', 'type', 'status', 'feed_leg', 'mark_connected'),
-        {'device': 'dcim.device', 'power_port': 'dcim.powerport'},
+        {'device': 'dcim.device', 'module': 'dcim.module', 'power_port': 'dcim.powerport'},
     ),
     'dcim.frontport': (
-        ('name', 'label', 'description', 'type', 'color', 'positions', 'mark_connected'), {'device': 'dcim.device'},
+        ('name', 'label', 'description', 'type', 'color', 'positions', 'mark_connected'), {'device': 'dcim.device', 'module': 'dcim.module'},
     ),
     'dcim.rearport': (
-        ('name', 'label', 'description', 'type', 'color', 'positions', 'mark_connected'), {'device': 'dcim.device'},
+        ('name', 'label', 'description', 'type', 'color', 'positions', 'mark_connected'), {'device': 'dcim.device', 'module': 'dcim.module'},
+    ),
+    'dcim.portmapping': (
+        ('front_port_position', 'rear_port_position'),
+        {'device': 'dcim.device', 'front_port': 'dcim.frontport', 'rear_port': 'dcim.rearport'},
     ),
     'dcim.powerpanel': (
         ('name', 'description'), {'site': 'dcim.site', 'location': 'dcim.location'},
@@ -168,6 +197,7 @@ CABLE_TERMINALS = (
 SCOPE_MODELS = ('dcim.region', 'dcim.sitegroup', 'dcim.site', 'dcim.location', 'virtualization.cluster')
 SHARED_CATALOG_MODELS = frozenset({
     'dcim.manufacturer', 'dcim.devicerole', 'dcim.devicetype', 'dcim.platform',
+    'dcim.moduletype', 'dcim.rackrole', 'dcim.racktype',
     'ipam.role', 'tenancy.tenant', 'tenancy.tenantgroup',
     'virtualization.clustertype', 'virtualization.clustergroup',
     'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype', 'circuits.virtualcircuittype',
@@ -177,7 +207,7 @@ GENERIC_RELATIONS = {
     'circuits.circuittermination': {'termination': ('termination', (*SCOPE_MODELS[:-1], 'circuits.providernetwork'))},
     'ipam.ipaddress': {'interface': ('assigned_object', INTERFACE_MODELS)},
     'ipam.prefix': {'scope': ('scope', SCOPE_MODELS)},
-    'ipam.vlangroup': {'scope': ('scope', (*SCOPE_MODELS, 'dcim.rack', 'virtualization.clustergroup'))},
+    'ipam.vlangroup': {'scope': ('scope', (*SCOPE_MODELS, 'dcim.rackgroup', 'dcim.rack', 'virtualization.clustergroup'))},
     'virtualization.cluster': {'scope': ('scope', SCOPE_MODELS[:-1])},
 }
 

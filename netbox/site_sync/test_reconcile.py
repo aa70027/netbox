@@ -24,6 +24,12 @@ class FixtureRack(models.Model):
     description = models.CharField(max_length=200, blank=True)
     facility_id = models.CharField(max_length=50, blank=True)
 
+    rack_type_id = group_id = role_id = tenant_id = None
+    serial = asset_tag = form_factor = None
+    width = u_height = starting_unit = desc_units = None
+    outer_width = outer_height = outer_depth = outer_unit = mounting_depth = None
+    weight = max_weight = weight_unit = None
+
 
 class FixtureSite(models.Model):
     region = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
