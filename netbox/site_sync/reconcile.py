@@ -86,9 +86,30 @@ MODELS = {
     'dcim.devicebay': (
         ('name', 'label', 'description', 'enabled'), {'device': 'dcim.device', 'installed_device': 'dcim.device'},
     ),
+    'ipam.role': (('name', 'slug', 'description', 'weight'), {}),
+    'ipam.rir': (('name', 'slug', 'description', 'is_private'), {}),
+    'ipam.aggregate': (
+        ('prefix', 'description', 'date_added'), {'rir': 'ipam.rir', 'tenant': 'tenancy.tenant'},
+    ),
+    'ipam.asnrange': (
+        ('name', 'slug', 'description', 'start', 'end'), {'rir': 'ipam.rir', 'tenant': 'tenancy.tenant'},
+    ),
+    'ipam.asn': (
+        ('asn', 'description'), {'rir': 'ipam.rir', 'role': 'ipam.role', 'tenant': 'tenancy.tenant'},
+    ),
+    'ipam.vrf': (('name', 'rd', 'description', 'enforce_unique'), {'tenant': 'tenancy.tenant'}),
+    'ipam.routetarget': (('name', 'description'), {'tenant': 'tenancy.tenant'}),
+    'ipam.vrf_import_targets': ((), {'vrf': 'ipam.vrf', 'routetarget': 'ipam.routetarget'}),
+    'ipam.vrf_export_targets': ((), {'vrf': 'ipam.vrf', 'routetarget': 'ipam.routetarget'}),
+    'ipam.vlangroup': (('name', 'slug', 'description', 'vid_ranges'), {'tenant': 'tenancy.tenant'}),
+    'ipam.vlan': (
+        ('vid', 'name', 'status', 'description', 'qinq_role'),
+        {'site': 'dcim.site', 'role': 'ipam.role', 'group': 'ipam.vlangroup',
+         'qinq_svlan': 'ipam.vlan', 'tenant': 'tenancy.tenant'},
+    ),
     'dcim.interface': (
-        ('name', 'label', 'description', 'type', 'enabled', 'mgmt_only', 'speed', 'duplex', 'mtu', 'mark_connected'),
-        {'device': 'dcim.device', 'module': 'dcim.module'},
+        ('name', 'label', 'description', 'type', 'enabled', 'mgmt_only', 'speed', 'duplex', 'mtu', 'mark_connected', 'mode'),
+        {'device': 'dcim.device', 'module': 'dcim.module', 'untagged_vlan': 'ipam.vlan', 'qinq_svlan': 'ipam.vlan'},
     ),
     'dcim.consoleport': (
         ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device', 'module': 'dcim.module'},
@@ -153,27 +174,29 @@ MODELS = {
         },
     ),
     'virtualization.vminterface': (
-        ('name', 'description', 'enabled', 'mtu'), {'virtual_machine': 'virtualization.virtualmachine'},
+        ('name', 'description', 'enabled', 'mtu', 'mode'),
+        {'virtual_machine': 'virtualization.virtualmachine', 'untagged_vlan': 'ipam.vlan', 'qinq_svlan': 'ipam.vlan'},
     ),
-    'ipam.role': (('name', 'slug', 'description', 'weight'), {}),
-    'ipam.vrf': (('name', 'rd', 'description', 'enforce_unique'), {}),
-    'ipam.vlangroup': (('name', 'slug', 'description', 'vid_ranges'), {'tenant': 'tenancy.tenant'}),
-    'ipam.vlan': (
-        ('vid', 'name', 'status', 'description', 'qinq_role'),
-        {'site': 'dcim.site', 'role': 'ipam.role', 'group': 'ipam.vlangroup',
-         'qinq_svlan': 'ipam.vlan', 'tenant': 'tenancy.tenant'},
+    'virtualization.virtualdisk': (
+        ('name', 'description', 'size'), {'virtual_machine': 'virtualization.virtualmachine'},
+    ),
+    'dcim.interface_tagged_vlans': (
+        (), {'interface': 'dcim.interface', 'vlan': 'ipam.vlan'},
+    ),
+    'virtualization.vminterface_tagged_vlans': (
+        (), {'vminterface': 'virtualization.vminterface', 'vlan': 'ipam.vlan'},
     ),
     'ipam.prefix': (
         ('prefix', 'status', 'description', 'is_pool', 'mark_utilized'),
-        {'vrf': 'ipam.vrf', 'vlan': 'ipam.vlan', 'role': 'ipam.role'},
+        {'vrf': 'ipam.vrf', 'vlan': 'ipam.vlan', 'role': 'ipam.role', 'tenant': 'tenancy.tenant'},
     ),
     'ipam.iprange': (
         ('start_address', 'end_address', 'status', 'description', 'mark_populated', 'mark_utilized'),
-        {'vrf': 'ipam.vrf', 'role': 'ipam.role'},
+        {'vrf': 'ipam.vrf', 'role': 'ipam.role', 'tenant': 'tenancy.tenant'},
     ),
     'ipam.ipaddress': (
         ('address', 'status', 'role', 'dns_name', 'description'),
-        {'vrf': 'ipam.vrf', 'nat_inside': 'ipam.ipaddress'},
+        {'vrf': 'ipam.vrf', 'nat_inside': 'ipam.ipaddress', 'tenant': 'tenancy.tenant'},
     ),
     'wireless.wirelesslangroup': (
         ('name', 'slug', 'description'), {'parent': 'wireless.wirelesslangroup'},
@@ -206,7 +229,7 @@ SCOPE_MODELS = ('dcim.region', 'dcim.sitegroup', 'dcim.site', 'dcim.location', '
 SHARED_CATALOG_MODELS = frozenset({
     'dcim.manufacturer', 'dcim.devicerole', 'dcim.devicetype', 'dcim.platform',
     'dcim.moduletype', 'dcim.rackrole', 'dcim.racktype',
-    'ipam.role', 'tenancy.tenant', 'tenancy.tenantgroup',
+    'ipam.role', 'ipam.rir', 'tenancy.tenant', 'tenancy.tenantgroup',
     'virtualization.clustertype', 'virtualization.clustergroup',
     'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype', 'circuits.virtualcircuittype',
 })
@@ -250,6 +273,9 @@ def source_reference(label, local_id):
 def serialize_inventory(record, fields, relations, reference, label=None):
     label = label or record._meta.label_lower
     values = {name: scalar(record, name) for name in fields}
+    if label == 'virtualization.virtualmachine' and record.virtualdisks.exists():
+        # NetBox derives the aggregate from VirtualDisk records. Synchronize only legacy standalone values.
+        values['disk'] = None
     for field, model in relations.items():
         values[field] = reference(model, getattr(record, f'{field}_id'))
     for field, (attribute, models) in GENERIC_RELATIONS.get(label, {}).items():

@@ -51,11 +51,14 @@ def protect_readonly_scope(sender, instance, using, raw=False, **kwargs):
             raise PermissionDenied('The selected site scope is read-only on this Slave.')
 
 
-def protect_wireless_membership(sender, instance, action, reverse, model, pk_set, using, **kwargs):
+def protect_membership(sender, instance, action, reverse, model, pk_set, using, **kwargs):
     if _importing.get() or action not in ('pre_add', 'pre_remove', 'pre_clear'):
         return
     protect_readonly_replica(type(instance), instance, using)
-    source_field, target_field = ('wirelesslan_id', 'interface_id') if reverse else ('interface_id', 'wirelesslan_id')
+    from .reconcile import MODELS
+    source_field, target_field = (f'{field}_id' for field in MODELS[sender._meta.label_lower][1])
+    if reverse:
+        source_field, target_field = target_field, source_field
     memberships = sender.objects.using(using).filter(**{source_field: instance.pk})
     if pk_set is not None:
         memberships = memberships.filter(**{f'{target_field}__in': pk_set})
@@ -65,7 +68,7 @@ def protect_wireless_membership(sender, instance, action, reverse, model, pk_set
         replicas.filter(model=model._meta.label_lower, local_id__in=targets).exists()
         or replicas.filter(model=sender._meta.label_lower, local_id__in=memberships.values('pk')).exists()
     ):
-        raise PermissionDenied('This synchronized wireless LAN membership is read-only on this Slave.')
+        raise PermissionDenied('This synchronized membership is read-only on this Slave.')
 
 
 def register_replica_guards():
@@ -74,6 +77,8 @@ def register_replica_guards():
         pre_save.connect(protect_readonly_replica, sender=model, dispatch_uid=f'site-sync-save-{model}')
         pre_save.connect(protect_readonly_scope, sender=model, dispatch_uid=f'site-sync-scope-{model}')
         pre_delete.connect(protect_readonly_replica, sender=model, dispatch_uid=f'site-sync-delete-{model}')
-    m2m_changed.connect(
-        protect_wireless_membership, sender='dcim.interface_wireless_lans', dispatch_uid='site-sync-wireless-membership',
-    )
+    for model in (
+        'dcim.interface_wireless_lans', 'dcim.interface_tagged_vlans', 'virtualization.vminterface_tagged_vlans',
+        'ipam.vrf_import_targets', 'ipam.vrf_export_targets',
+    ):
+        m2m_changed.connect(protect_membership, sender=model, dispatch_uid=f'site-sync-membership-{model}')
