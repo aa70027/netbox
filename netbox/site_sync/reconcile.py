@@ -64,6 +64,7 @@ MODELS = {
         {
             'site': 'dcim.site', 'location': 'dcim.location', 'rack': 'dcim.rack', 'role': 'dcim.devicerole',
             'device_type': 'dcim.devicetype', 'platform': 'dcim.platform', 'tenant': 'tenancy.tenant',
+            'primary_ip4': 'ipam.ipaddress', 'primary_ip6': 'ipam.ipaddress', 'oob_ip': 'ipam.ipaddress',
         },
     ),
     'dcim.modulebay': (
@@ -147,6 +148,7 @@ MODELS = {
         {
             'site': 'dcim.site', 'cluster': 'virtualization.cluster', 'device': 'dcim.device',
             'platform': 'dcim.platform', 'role': 'dcim.devicerole', 'tenant': 'tenancy.tenant',
+            'primary_ip4': 'ipam.ipaddress', 'primary_ip6': 'ipam.ipaddress',
         },
     ),
     'virtualization.vminterface': (
@@ -186,6 +188,11 @@ MODELS = {
     'dcim.interface_wireless_lans': (
         (), {'interface': 'dcim.interface', 'wirelesslan': 'wireless.wirelesslan'},
     ),
+}
+
+DEFERRED_ADDRESS_FIELDS = {
+    'dcim.device': frozenset({'primary_ip4', 'primary_ip6', 'oob_ip'}),
+    'virtualization.virtualmachine': frozenset({'primary_ip4', 'primary_ip6'}),
 }
 
 CABLE_ENDS = ('a_terminations', 'b_terminations')
@@ -304,13 +311,15 @@ def deserialize_scalar(model, field, value):
     return model._meta.get_field(field).to_python(value)
 
 
-def incoming_values(change, fields, relations, model, peer):
+def incoming_values(change, fields, relations, model, peer, *, omit=()):
     endpoints = CABLE_ENDS if change.model == 'dcim.cable' else ()
     generic = GENERIC_RELATIONS.get(change.model, {})
     if not set(change.values) <= set(fields) | relations.keys() | set(endpoints) | generic.keys():
         raise ValidationError('Unsupported fields.')
     values = {}
     for field, value in change.values.items():
+        if field in omit:
+            continue
         if field in endpoints:
             if not isinstance(value, list) or not 1 <= len(value) <= 64:
                 raise ValidationError('Expected a bounded list of interface IDs.')
@@ -369,8 +378,8 @@ def apply_change(change, *, resolve=False):
             change=change, defaults={'status': Status.PENDING, 'reason': 'unsupported_operation'},
         )[0]
 
+    outcome = ChangeOutcome.objects.filter(change=change).first()
     if not resolve:
-        outcome = ChangeOutcome.objects.filter(change=change).first()
         if outcome and outcome.status != Status.PENDING:
             return outcome
     fields, relations = MODELS[change.model]
@@ -389,7 +398,8 @@ def apply_change(change, *, resolve=False):
         current_values = snapshot(obj, fields, relations) if obj else {}
     current = mapping.revision if mapping else None
     decision = evaluate_revision(current, change.base_revision, change.revision)
-    if decision == RevisionDecision.ALREADY_APPLIED:
+    deferred_retry = outcome and outcome.status == Status.PENDING and outcome.reason == 'deferred_address'
+    if decision == RevisionDecision.ALREADY_APPLIED and not deferred_retry:
         return ChangeOutcome.objects.update_or_create(
             change=change, defaults={'status': Status.APPLIED, 'reason': ''},
         )[0]
@@ -404,6 +414,7 @@ def apply_change(change, *, resolve=False):
             'current_revision': current, 'current_values': current_values,
         })[0]
 
+    staged = False
     try:
         with transaction.atomic():
             if mapping is None:
@@ -414,8 +425,17 @@ def apply_change(change, *, resolve=False):
                 mapping.local_id = None
                 mapping.snapshot = {}
             else:
+                new = obj is None
                 obj = obj or model()
-                for field, value in incoming_values(change, fields, relations, model, peer).items():
+                try:
+                    values = incoming_values(change, fields, relations, model, peer)
+                except MissingDependency:
+                    deferred = DEFERRED_ADDRESS_FIELDS.get(change.model)
+                    if not new or not deferred:
+                        raise
+                    values = incoming_values(change, fields, relations, model, peer, omit=deferred)
+                    staged = True
+                for field, value in values.items():
                     setattr(obj, field, value)
                 obj.full_clean()
                 obj.save()
@@ -427,7 +447,7 @@ def apply_change(change, *, resolve=False):
             mapping.save()
     except MissingDependency:
         return ChangeOutcome.objects.update_or_create(change=change, defaults={
-            'status': Status.PENDING, 'reason': 'missing_dependency',
+            'status': Status.PENDING, 'reason': 'deferred_address' if deferred_retry else 'missing_dependency',
         })[0]
     except (IntegrityError, ValidationError):
         return ChangeOutcome.objects.update_or_create(change=change, defaults={
@@ -436,7 +456,8 @@ def apply_change(change, *, resolve=False):
         })[0]
 
     return ChangeOutcome.objects.update_or_create(change=change, defaults={
-        'status': Status.APPLIED, 'reason': '', 'resolved_at': timezone.now() if resolve else None,
+        'status': Status.PENDING if staged else Status.APPLIED, 'reason': 'deferred_address' if staged else '',
+        'resolved_at': timezone.now() if resolve and not staged else None,
     })[0]
 
 

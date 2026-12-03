@@ -21,7 +21,7 @@ from .access import importing_replica
 from .credentials import peer_key
 from .models import ChangeOutcome, OutgoingState, Peer, ReplicaRecord, SyncedRecord
 from .reconcile import (
-    CABLE_ENDS, CABLE_TERMINALS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
+    CABLE_ENDS, CABLE_TERMINALS, DEFERRED_ADDRESS_FIELDS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
     serialize_inventory, snapshot,
 )
 from .transport import wire_id
@@ -265,6 +265,8 @@ def accept_pull(source, master, data, local):
             continue
         if not obj and not shared:
             continue
+        staged = False
+        accepted_values = change['values']
         try:
             with transaction.atomic(), importing_replica():
                 if deleted:
@@ -272,15 +274,23 @@ def accept_pull(source, master, data, local):
                         delete_record(obj)
                     target = None
                 else:
+                    new = obj is None
                     obj = obj or cls()
-                    assign_snapshot(obj, model, change['values'], relations, local)
+                    deferred = DEFERRED_ADDRESS_FIELDS.get(model, ())
+                    missing_addresses = {
+                        field for field in deferred if accepted_values[field] and accepted_values[field] not in local
+                    }
+                    if shared and new and missing_addresses:
+                        accepted_values = accepted_values | dict.fromkeys(missing_addresses)
+                        staged = True
+                    assign_snapshot(obj, model, accepted_values, relations, local)
                     obj.full_clean()
                     obj.save()
                     target = model, obj.pk
                 if shared:
                     ReplicaRecord.objects.update_or_create(identity=identity, master=master, defaults={
                         'model': model, 'local_id': target[1] if target else None,
-                        'editable': change['editable'], 'generation': change['generation'],
+                        'editable': change['editable'] and not staged, 'generation': 0 if staged else change['generation'],
                     })
         except (IntegrityError, ValidationError):
             continue
@@ -289,8 +299,8 @@ def accept_pull(source, master, data, local):
         else:
             local.pop(identity, None)
         state.acknowledged[identity] = {
-            'revision': change['revision'], 'digest': digest(change['values']), 'model': model, 'deleted': deleted,
-            'readonly': shared and not change['editable'],
+            'revision': change['revision'], 'digest': digest(accepted_values), 'model': model, 'deleted': deleted,
+            'readonly': shared and (staged or not change['editable']),
         }
         applied += 1
     if applied:
