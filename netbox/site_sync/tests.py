@@ -82,6 +82,13 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([group]).status_code, 202)
         self.assertEqual(IncomingChange.objects.get().values, group['values'])
 
+    def test_wireless_inventory_is_accepted_without_authentication_settings(self):
+        lan = self.change | {'model': 'wireless.wirelesslan', 'values': {'ssid': 'Test WLAN'}}
+        payload_with_key = lan | {'values': lan['values'] | {'auth_psk': 'local-fixture-secret'}}
+        self.assertEqual(self.send([payload_with_key]).status_code, 400)
+        self.assertEqual(self.send([lan]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, {'ssid': 'Test WLAN'})
+
     def test_insecure_and_standalone_requests_are_rejected(self):
         self.assertEqual(self.send([], secure=False).status_code, 400)
         with override_settings(SITE_SYNC_MODE='standalone'):

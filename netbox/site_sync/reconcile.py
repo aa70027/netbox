@@ -95,6 +95,15 @@ MODELS = {
         ('term_side', 'port_speed', 'upstream_speed', 'xconnect_id', 'pp_info', 'description'),
         {'circuit': 'circuits.circuit'},
     ),
+    'circuits.virtualcircuittype': (('name', 'slug', 'description'), {}),
+    'circuits.virtualcircuit': (
+        ('cid', 'status', 'description'),
+        {'provider_network': 'circuits.providernetwork', 'provider_account': 'circuits.provideraccount',
+         'type': 'circuits.virtualcircuittype', 'tenant': 'tenancy.tenant'},
+    ),
+    'circuits.virtualcircuittermination': (
+        ('role', 'description'), {'virtual_circuit': 'circuits.virtualcircuit', 'interface': 'dcim.interface'},
+    ),
     'dcim.cable': (('type', 'status', 'label', 'color', 'length', 'length_unit', 'profile'), {}),
     'virtualization.clustertype': (('name', 'slug', 'description'), {}),
     'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
@@ -134,6 +143,17 @@ MODELS = {
         ('address', 'status', 'role', 'dns_name', 'description'),
         {'vrf': 'ipam.vrf', 'nat_inside': 'ipam.ipaddress'},
     ),
+    'wireless.wirelesslangroup': (
+        ('name', 'slug', 'description'), {'parent': 'wireless.wirelesslangroup'},
+    ),
+    'wireless.wirelesslan': (
+        ('ssid', 'status', 'description'),
+        {'group': 'wireless.wirelesslangroup', 'vlan': 'ipam.vlan', 'tenant': 'tenancy.tenant'},
+    ),
+    'wireless.wirelesslink': (
+        ('ssid', 'status', 'description', 'distance', 'distance_unit'),
+        {'interface_a': 'dcim.interface', 'interface_b': 'dcim.interface', 'tenant': 'tenancy.tenant'},
+    ),
 }
 
 CABLE_ENDS = ('a_terminations', 'b_terminations')
@@ -147,9 +167,10 @@ SHARED_CATALOG_MODELS = frozenset({
     'dcim.manufacturer', 'dcim.devicerole', 'dcim.devicetype', 'dcim.platform',
     'ipam.role', 'tenancy.tenant', 'tenancy.tenantgroup',
     'virtualization.clustertype', 'virtualization.clustergroup',
-    'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype',
+    'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype', 'circuits.virtualcircuittype',
 })
 GENERIC_RELATIONS = {
+    'wireless.wirelesslan': {'scope': ('scope', SCOPE_MODELS[:-1])},
     'circuits.circuittermination': {'termination': ('termination', (*SCOPE_MODELS[:-1], 'circuits.providernetwork'))},
     'ipam.ipaddress': {'interface': ('assigned_object', INTERFACE_MODELS)},
     'ipam.prefix': {'scope': ('scope', SCOPE_MODELS)},
@@ -281,7 +302,12 @@ def delete_record(obj):
         collector.collect([obj])
     except (ProtectedError, RestrictedError) as exc:
         raise MissingDependency('Dependent records still refer to this object.') from exc
-    derived = {'dcim.cabletermination', 'dcim.cablepath'} if obj._meta.label_lower == 'dcim.cable' else set()
+    label = obj._meta.label_lower
+    derived = {
+        'dcim.cable': {'dcim.cabletermination', 'dcim.cablepath'},
+        'wireless.wirelesslink': {'dcim.cablepath'},
+    }.get(label, set())
+    derived_fields = {'dcim.cable': {'cable'}, 'wireless.wirelesslink': {'wireless_link'}}.get(label, set())
     if (
         any(item != obj for model, instances in collector.data.items() if model._meta.label_lower not in derived
             for item in instances)
@@ -289,7 +315,7 @@ def delete_record(obj):
         or any(
             rows.exists() if hasattr(rows, 'exists') else bool(rows)
             for (field, _), groups in collector.field_updates.items()
-            if not (obj._meta.label_lower == 'dcim.cable' and field.name == 'cable')
+            if field.name not in derived_fields
             for rows in groups
         )
     ):
