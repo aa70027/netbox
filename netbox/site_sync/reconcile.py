@@ -421,6 +421,8 @@ def review_digest(outcome):
 
 @transaction.atomic
 def resolve_conflict(revision, choice, review=None):
+    if choice not in ('current', 'incoming'):
+        raise ConflictResolutionError('Unknown conflict resolution choice.')
     change = IncomingChange.objects.select_related('receipt__peer').filter(revision=revision).first()
     if change is None:
         raise ConflictResolutionError('Unknown synchronization revision.')
@@ -430,11 +432,6 @@ def resolve_conflict(revision, choice, review=None):
         raise ConflictResolutionError('This revision has no unresolved conflict.')
     if review is not None and review != review_digest(outcome):
         return None
-    if choice == 'current':
-        outcome.status = ChangeOutcome.Status.DISCARDED
-        outcome.resolved_at = timezone.now()
-        outcome.save(update_fields=('status', 'resolved_at'))
-        return outcome
     mapping = SyncedRecord.objects.select_for_update().filter(identity=change.record_id, model=change.model).first()
     current_revision = mapping.revision if mapping else None
     current_values = {}
@@ -448,4 +445,9 @@ def resolve_conflict(revision, choice, review=None):
         outcome.reason = 'changed_since_review'
         outcome.save(update_fields=('current_revision', 'current_values', 'reason'))
         return None
+    if choice == 'current':
+        outcome.status = ChangeOutcome.Status.DISCARDED
+        outcome.resolved_at = timezone.now()
+        outcome.save(update_fields=('status', 'resolved_at'))
+        return outcome
     return apply_change(change, resolve=True)

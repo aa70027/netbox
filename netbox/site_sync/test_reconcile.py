@@ -113,6 +113,30 @@ class ReconciliationTest(TransactionTestCase):
             ChangeOutcome.Status.APPLIED,
         )
 
+    def test_keep_current_requires_review_of_latest_version_from_another_slave(self):
+        self.sender.two_way = self.sender.can_edit_other_sites = True
+        self.sender.save()
+        self.other.can_edit_other_sites = True
+        self.other.save()
+        original = self.change(self.sender, {'name': 'Office', 'slug': 'office'})
+        apply_change(original)
+        winner = self.change(self.other, {'description': 'Other Slave edit'}, original.revision)
+        competing = self.change(self.sender, {'description': 'Owning Slave edit'}, original.revision)
+        apply_change(winner)
+        conflict = apply_change(competing)
+        previous_review = review_digest(conflict)
+        followup = self.change(self.other, {'description': 'Newer edit'}, winner.revision)
+        apply_change(followup)
+
+        self.assertIsNone(resolve_conflict(competing.revision, 'current', previous_review))
+        conflict.refresh_from_db()
+        self.assertEqual(conflict.status, ChangeOutcome.Status.CONFLICT)
+        self.assertEqual(conflict.current_values['description'], 'Newer edit')
+        self.assertEqual(conflict.change.values['description'], 'Owning Slave edit')
+        resolved = resolve_conflict(competing.revision, 'current', review_digest(conflict))
+        self.assertEqual(resolved.status, ChangeOutcome.Status.DISCARDED)
+        self.assertEqual(FixtureSite.objects.get().description, 'Newer edit')
+
     def test_cross_site_edit_requires_both_permissions_and_delete_preserves_dependencies(self):
         original = self.change(self.sender, {'name': 'Office', 'slug': 'office'})
         self.assertEqual(apply_change(original).status, ChangeOutcome.Status.APPLIED)

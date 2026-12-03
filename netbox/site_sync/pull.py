@@ -109,8 +109,14 @@ def receive_pull(request):
                 ])
                 shared_more = len(shared) > MAX_CHANGES
             selected = [*owned.values_list('pk', flat=True), *(row.pk for row in shared[:MAX_CHANGES])]
-            for position, identity in enumerate(selected[offset:], start=offset):
-                mapping = SyncedRecord.objects.select_for_update().get(pk=identity)
+            fragment = selected[offset:]
+            # Peers can request overlapping records in a different presentation order.
+            locked = {
+                mapping.pk: mapping for mapping in SyncedRecord.objects.select_for_update()
+                .filter(pk__in=fragment).order_by('pk')
+            }
+            for position, identity in enumerate(fragment, start=offset):
+                mapping = locked[identity]
                 if mapping.model not in MODELS:
                     continue
                 if ChangeOutcome.objects.filter(change__record_id=mapping.pk, status=ChangeOutcome.Status.CONFLICT).exists():
