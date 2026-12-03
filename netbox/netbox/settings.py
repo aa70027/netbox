@@ -225,6 +225,9 @@ STORAGE_CONFIG = getattr(configuration, 'STORAGE_CONFIG', None)
 STORAGES = getattr(configuration, 'STORAGES', {})
 TIME_ZONE = getattr(configuration, 'TIME_ZONE', 'UTC')
 TRANSLATION_ENABLED = getattr(configuration, 'TRANSLATION_ENABLED', True)
+SITE_SYNC_MODE = getattr(configuration, 'SITE_SYNC_MODE', 'standalone')
+SITE_SYNC_IDENTITY = getattr(configuration, 'SITE_SYNC_IDENTITY', None)
+SITE_SYNC_PEER_KEYS = getattr(configuration, 'SITE_SYNC_PEER_KEYS', {})
 WEBHOOK_DEFAULT_TIMEOUT = getattr(configuration, 'WEBHOOK_DEFAULT_TIMEOUT', 60)
 validate_webhook_default_timeout(WEBHOOK_DEFAULT_TIMEOUT, parse_job_timeout(RQ_DEFAULT_TIMEOUT))
 DISK_BASE_UNIT = getattr(configuration, 'DISK_BASE_UNIT', 1000)
@@ -510,6 +513,7 @@ INSTALLED_APPS = [
     'taggit',
     'timezone_field',
     'core',
+    'site_sync',
     'account',
     'circuits',
     'dcim',

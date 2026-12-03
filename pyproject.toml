@@ -102,6 +102,7 @@ packages = [
     "netbox/extras",
     "netbox/ipam",
     "netbox/netbox",
+    "netbox/site_sync",
     "netbox/tenancy",
     "netbox/users",
     "netbox/utilities",

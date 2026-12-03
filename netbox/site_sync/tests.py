@@ -1,0 +1,78 @@
+import json
+from uuid import uuid4
+
+from django.test import RequestFactory, TestCase, override_settings
+from django.utils import timezone
+
+from core.site_sync import SyncDirection, SyncEnvelope
+
+from .models import IncomingChange, Peer, Receipt, ReceiveError
+from .views import inbox
+
+
+class SiteSyncInboxTest(TestCase):
+    def setUp(self):
+        self.factory = RequestFactory()
+        self.sender, self.recipient = uuid4(), uuid4()
+        self.secret = 'test-only-signing-secret'
+        Peer.objects.create(identity=self.sender, name='Test data center', two_way=True)
+        configuration = override_settings(
+            SITE_SYNC_MODE='master', SITE_SYNC_IDENTITY=self.recipient,
+            SITE_SYNC_PEER_KEYS={str(self.sender): self.secret},
+        )
+        configuration.enable()
+        self.addCleanup(configuration.disable)
+        self.change = {
+            'record_id': str(uuid4()),
+            'revision': str(uuid4()),
+            'base_revision': None,
+            'model': 'dcim.site',
+            'deleted': False,
+            'values': {'name': 'Test Site'},
+        }
+
+    def send(self, changes, *, sender=None, secret=None, message_id=None, secure=True):
+        body = json.dumps({'changes': changes}).encode()
+        envelope = SyncEnvelope.sign(
+            (secret or self.secret).encode(), sender or self.sender, self.recipient, message_id or uuid4(),
+            SyncDirection.PUSH, int(timezone.now().timestamp()), body,
+        )
+        request = self.factory.post(
+            '/api/site-sync/inbox/', body, content_type='application/json', secure=secure,
+            headers={
+                'X-Sync-Sender': str(envelope.sender),
+                'X-Sync-Recipient': str(envelope.recipient),
+                'X-Sync-Message': str(envelope.message_id),
+                'X-Sync-Time': str(envelope.timestamp),
+                'X-Sync-Signature': envelope.signature,
+            },
+        )
+        return inbox(request)
+
+    def test_receipt_is_durable_and_retries_do_not_duplicate_changes(self):
+        message_id = uuid4()
+        self.assertEqual(self.send([self.change], message_id=message_id).status_code, 202)
+        self.assertEqual(self.send([self.change], message_id=message_id).status_code, 200)
+        self.assertEqual(self.send([self.change], message_id=message_id).status_code, 200)
+        self.assertEqual(Receipt.objects.count(), 1)
+        self.assertTrue(Receipt.objects.get().two_way)
+        self.assertEqual(IncomingChange.objects.get().values, {'name': 'Test Site'})
+        self.assertEqual(self.send([], message_id=message_id).status_code, 409)
+        self.assertEqual(self.send([self.change]).status_code, 409)
+        self.assertEqual(Receipt.objects.count(), 1)
+
+    def test_unrecognized_peer_wrong_token_and_excluded_models_are_rejected(self):
+        self.assertEqual(self.send([], sender=uuid4()).status_code, 403)
+        self.assertEqual(self.send([], secret='wrong-secret').status_code, 403)
+        self.assertEqual(self.send([self.change | {'model': 'users.token'}]).status_code, 400)
+        self.assertEqual(
+            set(ReceiveError.objects.values_list('code', flat=True)),
+            {'unknown_peer', 'invalid_authentication', 'invalid_payload'},
+        )
+        self.assertFalse(Receipt.objects.exists())
+
+    def test_insecure_and_standalone_requests_are_rejected(self):
+        self.assertEqual(self.send([], secure=False).status_code, 400)
+        with override_settings(SITE_SYNC_MODE='standalone'):
+            self.assertEqual(self.send([]).status_code, 404)
+        self.assertFalse(Receipt.objects.exists())

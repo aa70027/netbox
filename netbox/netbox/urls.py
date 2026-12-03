@@ -10,6 +10,7 @@ from netbox.graphql.schema import schema
 from netbox.graphql.views import NetBoxGraphQLView
 from netbox.plugins.urls import plugin_api_patterns, plugin_patterns
 from netbox.views import HomeView, MediaView, SearchView, StaticMediaFailureView, htmx
+from site_sync.views import inbox as site_sync_inbox
 
 _patterns = [
 
@@ -53,6 +54,7 @@ _patterns = [
     path('api/virtualization/', include('virtualization.api.urls')),
     path('api/vpn/', include('vpn.api.urls')),
     path('api/wireless/', include('wireless.api.urls')),
+    path('api/site-sync/inbox/', site_sync_inbox, name='site-sync-inbox'),
     path('api/status/', StatusView.as_view(), name='api-status'),
     path('api/authentication-check/', AuthenticationCheckView.as_view(), name='api-authentication-check'),
 
