@@ -72,6 +72,11 @@ def protect_membership(sender, instance, action, reverse, model, pk_set, using, 
         raise PermissionDenied('This synchronized membership is read-only on this Slave.')
 
 
+def protect_tag_assignment(sender, instance, action, using, **kwargs):
+    if action in ('pre_add', 'pre_remove', 'pre_clear'):
+        protect_readonly_replica(type(instance), instance, using)
+
+
 def register_replica_guards():
     from .reconcile import MODELS
     for model in MODELS:
@@ -84,3 +89,4 @@ def register_replica_guards():
         'dcim.modulebaytemplate_module_bay_types', 'dcim.moduletype_module_bay_types',
     ):
         m2m_changed.connect(protect_membership, sender=model, dispatch_uid=f'site-sync-membership-{model}')
+    m2m_changed.connect(protect_tag_assignment, sender='extras.taggeditem', dispatch_uid='site-sync-tag-assignment')

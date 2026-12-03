@@ -271,6 +271,8 @@ MODELS = {
     'dcim.interface_wireless_lans': (
         (), {'interface': 'dcim.interface', 'wirelesslan': 'wireless.wirelesslan'},
     ),
+    'extras.tag': (('name', 'slug', 'color', 'description', 'weight'), {}),
+    'extras.taggeditem': ((), {'tag': 'extras.tag'}),
 }
 
 def is_template_owner(model, field):
@@ -292,7 +294,7 @@ SCOPE_MODELS = ('dcim.region', 'dcim.sitegroup', 'dcim.site', 'dcim.location', '
 SHARED_CATALOG_MODELS = frozenset({
     'dcim.manufacturer', 'dcim.devicerole', 'dcim.devicetype', 'dcim.platform',
     'dcim.moduletype', 'dcim.rackrole', 'dcim.racktype', 'dcim.inventoryitemrole',
-    'ipam.role', 'ipam.rir', 'tenancy.tenant', 'tenancy.tenantgroup',
+    'extras.tag', 'ipam.role', 'ipam.rir', 'tenancy.tenant', 'tenancy.tenantgroup',
     'virtualization.clustertype', 'virtualization.clustergroup',
     'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype', 'circuits.virtualcircuittype',
 })
@@ -301,6 +303,9 @@ INVENTORY_COMPONENTS = (
     'dcim.frontport', 'dcim.interface', 'dcim.poweroutlet', 'dcim.powerport', 'dcim.rearport',
 )
 GENERIC_RELATIONS = {
+    'extras.taggeditem': {
+        'object': ('content_object', tuple(label for label in MODELS if not label.startswith('extras.'))),
+    },
     'dcim.inventoryitem': {'component': ('component', INVENTORY_COMPONENTS)},
     'dcim.inventoryitemtemplate': {
         'component': ('component', tuple(f'{model}template' for model in INVENTORY_COMPONENTS)),
@@ -440,6 +445,17 @@ def incoming_values(change, fields, relations, model, peer, *, omit=()):
 
 
 def save_inventory_record(obj):
+    if obj._meta.label_lower == 'extras.taggeditem':
+        target = obj.content_object
+        if not target or not hasattr(target, 'tags') or not obj.tag_id:
+            raise ValidationError('Tags require a supported operational object.')
+        restrictions = obj.tag.object_types.all()
+        if restrictions.exists() and not restrictions.filter(pk=obj.content_type_id).exists():
+            raise ValidationError('The destination tag is restricted to other object types.')
+        if type(obj).objects.filter(
+            tag_id=obj.tag_id, object_id=obj.object_id, content_type_id=obj.content_type_id,
+        ).exclude(pk=obj.pk).exists():
+            raise ValidationError('This tag is already assigned to the destination object.')
     if obj._state.adding and obj._meta.label_lower in ('dcim.device', 'dcim.module'):
         # The source sends actual components separately, including changes made after instantiation.
         obj._disable_replication = True
