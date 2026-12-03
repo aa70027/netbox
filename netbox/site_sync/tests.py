@@ -120,6 +120,14 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([group]).status_code, 202)
         self.assertEqual(IncomingChange.objects.get().values, group['values'])
 
+    @override_settings(FIELD_CHOICES={})
+    def test_service_receipt_validates_protocol_and_port_mappings(self):
+        service = self.change | {'model': 'ipam.service', 'values': {'port_mappings': ['tcp/443', 'udp/443']}}
+        malformed = service | {'values': {'port_mappings': ['tcp/65536']}}
+        self.assertEqual(self.send([malformed]).status_code, 400)
+        self.assertEqual(self.send([service]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, service['values'])
+
     def test_insecure_and_standalone_requests_are_rejected(self):
         self.assertEqual(self.send([], secure=False).status_code, 400)
         with override_settings(SITE_SYNC_MODE='standalone'):

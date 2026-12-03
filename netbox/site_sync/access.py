@@ -85,7 +85,7 @@ def register_replica_guards():
         pre_delete.connect(protect_readonly_replica, sender=model, dispatch_uid=f'site-sync-delete-{model}')
     for model in (
         'dcim.interface_wireless_lans', 'dcim.interface_tagged_vlans', 'virtualization.vminterface_tagged_vlans',
-        'ipam.vrf_import_targets', 'ipam.vrf_export_targets', 'dcim.modulebay_module_bay_types',
+        'ipam.vrf_import_targets', 'ipam.vrf_export_targets', 'ipam.service_ipaddresses', 'dcim.modulebay_module_bay_types',
         'dcim.modulebaytemplate_module_bay_types', 'dcim.moduletype_module_bay_types',
     ):
         m2m_changed.connect(protect_membership, sender=model, dispatch_uid=f'site-sync-membership-{model}')

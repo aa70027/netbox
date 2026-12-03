@@ -272,6 +272,9 @@ MODELS = {
         ('address', 'status', 'role', 'dns_name', 'description'),
         {'vrf': 'ipam.vrf', 'nat_inside': 'ipam.ipaddress', 'tenant': 'tenancy.tenant'},
     ),
+    'ipam.servicetemplate': (('name', 'description', 'port_mappings'), {}),
+    'ipam.service': (('name', 'description', 'port_mappings'), {}),
+    'ipam.service_ipaddresses': ((), {'service': 'ipam.service', 'ipaddress': 'ipam.ipaddress'}),
     'wireless.wirelesslangroup': (
         ('name', 'slug', 'description'), {'parent': 'wireless.wirelesslangroup'},
     ),
@@ -318,6 +321,7 @@ INVENTORY_COMPONENTS = (
     'dcim.frontport', 'dcim.interface', 'dcim.poweroutlet', 'dcim.powerport', 'dcim.rearport',
 )
 GENERIC_RELATIONS = {
+    'ipam.service': {'parent': ('parent', ('dcim.device', 'virtualization.virtualmachine', 'ipam.fhrpgroup'))},
     'ipam.fhrpgroupassignment': {'interface': ('interface', INTERFACE_MODELS)},
     'extras.taggeditem': {
         'object': ('content_object', tuple(label for label in MODELS if not label.startswith('extras.'))),
@@ -337,6 +341,8 @@ GENERIC_RELATIONS = {
 
 def scalar(record, field):
     value = getattr(record, field)
+    if field == 'port_mappings':
+        return list(value)
     if field == 'units':
         return sorted(value)
     if field == 'vid_ranges':
@@ -415,6 +421,15 @@ def resolve_reference(identity, label, peer, *, allow_catalog=True):
 
 
 def deserialize_scalar(model, field, value):
+    if field == 'port_mappings':
+        from ipam.validators import validate_port_mappings
+
+        if (
+            not isinstance(value, list) or not value
+            or any(not isinstance(mapping, str) or len(mapping) > 63 for mapping in value)
+        ):
+            raise ValidationError('Invalid application service port mappings.')
+        return validate_port_mappings(value)
     if field == 'units':
         if (
             not isinstance(value, list) or not 1 <= len(value) <= 32768
@@ -469,6 +484,11 @@ def incoming_values(change, fields, relations, model, peer, *, omit=()):
 
 
 def save_inventory_record(obj):
+    if obj._meta.label_lower == 'ipam.service_ipaddresses' and obj.ipaddress_id and obj.service_id:
+        assigned = obj.ipaddress.assigned_object
+        parent = getattr(assigned, 'parent_object', assigned)
+        if parent is None or parent != obj.service.parent:
+            raise ValidationError('The address must belong to the service parent.')
     if obj._meta.label_lower == 'dcim.rackreservation':
         if obj._state.adding:
             username = getattr(settings, 'SITE_SYNC_RESERVATION_USER', '')

@@ -68,7 +68,7 @@ def parse_changes(body):
             elif field in relations or field in extra:
                 if value is not None:
                     UUID(value)
-            elif field in ('units', 'vid_ranges'):
+            elif field in ('units', 'vid_ranges', 'port_mappings'):
                 try:
                     deserialize_scalar(None, field, value)
                 except ValidationError as exc:
