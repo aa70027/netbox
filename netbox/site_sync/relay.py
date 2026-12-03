@@ -92,12 +92,11 @@ def prepare_pull_relay(request):
     if state is None or state.pending_id:
         return HttpResponse(status=204)
     keys = sorted(state.acknowledged)[page * MAX_CHANGES:(page + 1) * MAX_CHANGES]
-    if not keys:
-        return HttpResponse(status=204)
     versions = {key: state.acknowledged[key]['revision'] for key in keys}
-    message, body, headers = pull_request(source, master, token, versions)
+    message, body, headers = pull_request(source, master, token, versions, page)
     return JsonResponse({
         'message_id': message, 'urls': [pull_url(url) for url in urls], 'body': body.decode(), 'headers': headers,
+        'local_more': len(state.acknowledged) > (page + 1) * MAX_CHANGES,
     })
 
 
@@ -120,5 +119,5 @@ def complete_pull_relay(request):
         return JsonResponse({'error': 'invalid_pull_receipt'}, status=400)
     state = OutgoingState.objects.filter(recipient=master).first()
     if state:
-        accept_pull(source, master, data, local_records(source, state.acknowledged))
-    return HttpResponse(status=204)
+        accept_pull(source, master, data, local_records(source, state.acknowledged, master))
+    return JsonResponse({'shared_more': bool(data.get('shared_more'))})

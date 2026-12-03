@@ -1,4 +1,4 @@
-"""Signed pull of Master edits to records already owned by a two-way Slave."""
+"""Signed retrieval of authorized Master inventory and edits."""
 
 import json
 from datetime import timedelta
@@ -9,6 +9,7 @@ import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Case, IntegerField, Value, When
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -16,9 +17,13 @@ from django.views.decorators.http import require_http_methods
 
 from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope
 
+from .access import importing_replica
 from .credentials import peer_key
-from .models import ChangeOutcome, OutgoingState, Peer, SyncedRecord
-from .reconcile import MODELS, record_model, snapshot
+from .models import ChangeOutcome, OutgoingState, Peer, ReplicaRecord, SyncedRecord
+from .reconcile import (
+    CABLE_ENDS, CABLE_TERMINALS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
+    serialize_inventory, snapshot,
+)
 from .transport import wire_id
 from .views import MAX_BATCH_BYTES, MAX_CHANGES, fail, relay_response
 
@@ -68,7 +73,11 @@ def receive_pull(request):
         envelope.verify(
             token.encode(), envelope.sender, master, SyncDirection.PULL, body, timezone.now(), timedelta(minutes=5),
         )
-        versions = json.loads(body)['revisions']
+        payload = json.loads(body)
+        page = payload.get('page', 0)
+        if type(page) is not int or not 0 <= page <= 100_000:
+            raise ValueError('Invalid page.')
+        versions = payload['revisions']
         if not isinstance(versions, dict) or len(versions) > MAX_CHANGES:
             raise ValueError('Invalid version list.')
         revisions = {UUID(key): UUID(value) for key, value in versions.items()}
@@ -78,38 +87,59 @@ def receive_pull(request):
         return JsonResponse({'error': 'invalid_request'}, status=400)
 
     changes = []
+    shared_more = False
     with transaction.atomic():
         peer = Peer.objects.select_for_update().filter(identity=envelope.sender, enabled=True, two_way=True).first()
         if peer is not None:
-            for mapping in SyncedRecord.objects.select_for_update().filter(owner=peer, pk__in=revisions).order_by('pk'):
+            owned = SyncedRecord.objects.filter(owner=peer, pk__in=revisions).order_by('pk')
+            shared = []
+            if peer.share_inventory:
+                order = Case(*[
+                    When(model=label, then=Value(index)) for index, label in enumerate(MODELS)
+                ], default=Value(len(MODELS)), output_field=IntegerField())
+                start = page * MAX_CHANGES
+                shared = list(SyncedRecord.objects.exclude(owner=peer).order_by(order, 'pk')[
+                    start:start + MAX_CHANGES + 1
+                ])
+                shared_more = len(shared) > MAX_CHANGES
+            selected = [*owned.values_list('pk', flat=True), *(row.pk for row in shared[:MAX_CHANGES])]
+            for identity in selected:
+                mapping = SyncedRecord.objects.select_for_update().get(pk=identity)
                 if mapping.model not in MODELS:
                     continue
+                if ChangeOutcome.objects.filter(change__record_id=mapping.pk, status=ChangeOutcome.Status.CONFLICT).exists():
+                    continue
                 obj = record_model(mapping.model).objects.select_for_update(of=('self',)).filter(pk=mapping.local_id).first()
-                if not obj or ChangeOutcome.objects.filter(
-                    change__record_id=mapping.pk, status=ChangeOutcome.Status.CONFLICT,
-                ).exists():
-                    continue
-                current = snapshot(obj, *MODELS[mapping.model])
-                # Generic relationships and cable ends need their own merge rules.
-                if mapping.model in ('dcim.cable', 'ipam.ipaddress'):
-                    continue
-                # A Master-local relation without a network identity is not exportable.
-                if any(isinstance(value, (dict, list)) for value in current.values()):
-                    continue
-                if current != mapping.snapshot:
+                if not obj and mapping.local_id is not None:
+                    mapping.local_id = None
                     mapping.revision = uuid4()
+                    mapping.generation += 1
+                    mapping.snapshot = {}
+                    mapping.save(update_fields=('local_id', 'revision', 'generation', 'snapshot'))
+                current = snapshot(obj, *MODELS[mapping.model]) if obj else {}
+                if any(
+                    isinstance(value, dict) or isinstance(value, list) and any(isinstance(item, dict) for item in value)
+                    for value in current.values()
+                ):
+                    continue
+                if obj and current != mapping.snapshot:
+                    mapping.revision = uuid4()
+                    mapping.generation += 1
                     mapping.snapshot = current
-                    mapping.save(update_fields=('revision', 'snapshot'))
-                predecessor = revisions[mapping.pk]
-                if predecessor != mapping.revision:
-                    change = {
-                        'identity': str(mapping.pk), 'model': mapping.model, 'base_revision': str(predecessor),
-                        'revision': str(mapping.revision), 'values': current,
-                    }
-                    if len(canonical({'changes': [*changes, change]})) > MAX_BATCH_BYTES:
-                        break
-                    changes.append(change)
-    result = {'changes': changes}
+                    mapping.save(update_fields=('revision', 'generation', 'snapshot'))
+                predecessor = revisions.get(mapping.pk)
+                foreign = mapping.owner_id != peer.pk
+                if not foreign and predecessor == mapping.revision:
+                    continue
+                change = {
+                    'identity': str(mapping.pk), 'model': mapping.model, 'base_revision': str(predecessor) if predecessor else None,
+                    'revision': str(mapping.revision), 'values': current, 'deleted': obj is None, 'shared': foreign,
+                    'editable': peer.can_edit_other_sites if foreign else True, 'generation': mapping.generation,
+                }
+                if len(canonical({'changes': [*changes, change]})) > MAX_BATCH_BYTES:
+                    break
+                changes.append(change)
+    result = {'changes': changes, 'shared_more': shared_more}
     signed = SyncEnvelope.sign(
         token.encode(), master, envelope.sender, envelope.message_id, SyncDirection.PULL,
         int(timezone.now().timestamp()), canonical(result),
@@ -119,26 +149,55 @@ def receive_pull(request):
     return JsonResponse(result, headers=headers)
 
 
-def local_records(source, identities):
+def local_records(source, identities, master=None):
     records = {}
-    for model, (fields, relations) in MODELS.items():
-        if model in ('dcim.cable', 'ipam.ipaddress'):
-            continue
-        for obj in record_model(model).objects.order_by('pk').iterator():
-            identity = str(wire_id(source, model, obj.pk))
+    mapped = {}
+    if master is not None:
+        mapped = {
+            (row.model, row.local_id): row for row in ReplicaRecord.objects.filter(master=master)
+            if row.local_id is not None
+        }
+    for model in MODELS:
+        for pk in record_model(model).objects.order_by('pk').values_list('pk', flat=True).iterator():
+            identity = str(wire_id(source, model, pk, mapped))
             if identity in identities:
-                records[identity] = (model, obj.pk)
+                records[identity] = (model, pk)
     return records
 
 
-def local_values(source, obj, fields, relations):
-    from .reconcile import scalar
+def local_values(source, obj, fields, relations, master, label):
+    def reference(model, pk):
+        if pk is None:
+            return None
+        replica = ReplicaRecord.objects.filter(master=master, model=model, local_id=pk).first()
+        return str(replica.identity if replica else wire_id(source, model, pk))
+    return serialize_inventory(obj, fields, relations, reference, label)
 
-    result = {field: scalar(obj, field) for field in fields}
-    for field, label in relations.items():
-        pk = getattr(obj, f'{field}_id')
-        result[field] = str(wire_id(source, label, pk)) if pk else None
-    return result
+
+def local_reference(local, identity, models):
+    target = local.get(identity)
+    if not target or target[0] not in models:
+        raise ValidationError('Missing Slave relation.')
+    obj = record_model(target[0]).objects.filter(pk=target[1]).first()
+    if obj is None:
+        raise ValidationError('Missing Slave relation.')
+    return obj
+
+
+def assign_snapshot(obj, model, values, relations, local):
+    generic = GENERIC_RELATIONS.get(model, {})
+    for field, value in values.items():
+        if field in relations:
+            related = local_reference(local, value, (relations[field],)) if value is not None else None
+            setattr(obj, f'{field}_id', related.pk if related else None)
+        elif field in generic:
+            attribute, models = generic[field]
+            related = local_reference(local, value, models) if value else None
+            setattr(obj, attribute, related)
+        elif field in CABLE_ENDS and model == 'dcim.cable':
+            setattr(obj, field, [local_reference(local, terminal, CABLE_TERMINALS) for terminal in value])
+        else:
+            setattr(obj, field, deserialize_scalar(type(obj), field, value))
 
 
 def digest(values):
@@ -153,41 +212,77 @@ def accept_pull(source, master, data, local):
     applied = 0
     for change in data.get('changes', ()):
         identity = change['identity']
+        model = change['model']
+        shared = change.get('shared', False)
+        deleted = change.get('deleted', False)
+        if model not in MODELS:
+            continue
         current = state.acknowledged.get(identity)
         target = local.get(identity)
-        if not current or not target or current['revision'] != change['base_revision'] or target[0] != change['model']:
+        replica = ReplicaRecord.objects.filter(identity=identity, master=master).first()
+        if shared:
+            if replica and replica.model != model:
+                continue
+            if replica and change['generation'] <= replica.generation:
+                if change['generation'] == replica.generation and replica.editable != change['editable']:
+                    replica.editable = change['editable']
+                    replica.save(update_fields=('editable',))
+                    if current:
+                        current['readonly'] = not change['editable']
+                        state.save(update_fields=('acknowledged',))
+                continue
+            if target and target[0] != model:
+                continue
+        elif not current or current['revision'] != change['base_revision'] or not target or target[0] != model:
             continue
-        fields, relations = MODELS[target[0]]
-        if set(change['values']) != set(fields) | relations.keys():
+        fields, relations = MODELS[model]
+        extra = set(CABLE_ENDS) if model == 'dcim.cable' else GENERIC_RELATIONS.get(model, {}).keys()
+        if not deleted and set(change['values']) != set(fields) | relations.keys() | extra:
             continue
-        obj = record_model(target[0]).objects.select_for_update(of=('self',)).filter(pk=target[1]).first()
-        if not obj or digest(local_values(source, obj, fields, relations)) != current['digest']:
-            # Keep the Slave version intact. Its normal push will surface any conflict on Master.
+        cls = record_model(model)
+        obj = cls.objects.select_for_update(of=('self',)).filter(pk=target[1]).first() if target else None
+        try:
+            if obj and (not current or digest(local_values(source, obj, fields, relations, master, model)) != current['digest']):
+                continue
+        except ValidationError:
+            continue
+        if not obj and not shared:
             continue
         try:
-            with transaction.atomic():
-                for field, value in change['values'].items():
-                    if field in relations:
-                        related = local.get(value)
-                        if value is not None and (not related or related[0] != relations[field]):
-                            raise ValidationError('Missing Slave relation.')
-                        setattr(obj, f'{field}_id', related[1] if related else None)
-                    else:
-                        setattr(obj, field, obj._meta.get_field(field).to_python(value))
-                obj.full_clean()
-                obj.save()
+            with transaction.atomic(), importing_replica():
+                if deleted:
+                    if obj:
+                        delete_record(obj)
+                    target = None
+                else:
+                    obj = obj or cls()
+                    assign_snapshot(obj, model, change['values'], relations, local)
+                    obj.full_clean()
+                    obj.save()
+                    target = model, obj.pk
+                if shared:
+                    ReplicaRecord.objects.update_or_create(identity=identity, master=master, defaults={
+                        'model': model, 'local_id': target[1] if target else None,
+                        'editable': change['editable'], 'generation': change['generation'],
+                    })
         except (IntegrityError, ValidationError):
             continue
-        state.acknowledged[identity] = {'revision': change['revision'], 'digest': digest(change['values'])}
+        if target:
+            local[identity] = target
+        else:
+            local.pop(identity, None)
+        state.acknowledged[identity] = {
+            'revision': change['revision'], 'digest': digest(change['values']), 'model': model, 'deleted': deleted,
+            'readonly': shared and not change['editable'],
+        }
         applied += 1
     if applied:
         state.save(update_fields=('acknowledged',))
     return applied
 
 
-
-def pull_request(source, master, token, revisions):
-    body = canonical({'revisions': revisions})
+def pull_request(source, master, token, revisions, page=0):
+    body = canonical({'revisions': revisions, 'page': page})
     message = SyncEnvelope.sign(
         token.encode(), source, master, uuid4(), SyncDirection.PULL, int(timezone.now().timestamp()), body,
     )
@@ -209,24 +304,29 @@ def verify_pull_response(source, master, token, message_id, data, headers):
 def fetch_updates(source, master, token, inbox_urls):
     state = OutgoingState.objects.get(recipient=master)
     identities = state.acknowledged
-    if not identities:
-        return 0
-    local = local_records(source, identities)
+    local = local_records(source, identities, master)
     ids = list(local)
     applied = 0
-    for start in range(0, len(ids), MAX_CHANGES):
+    page = 0
+    while True:
+        start = page * MAX_CHANGES
         versions = {key: identities[key]['revision'] for key in ids[start:start + MAX_CHANGES]}
-        message_id, body, headers = pull_request(source, master, token, versions)
+        message_id, body, headers = pull_request(source, master, token, versions, page)
+        data = None
         for inbox_url in inbox_urls:
             url = pull_url(inbox_url)
             try:
                 reply = requests.post(url, data=body, headers=headers, timeout=(5, 15), allow_redirects=False)
                 if reply.status_code != 200 or len(reply.content) > MAX_BATCH_BYTES:
                     continue
-                data = reply.json()
-                verify_pull_response(source, master, token, message_id, data, reply.headers)
+                candidate = reply.json()
+                verify_pull_response(source, master, token, message_id, candidate, reply.headers)
+                data = candidate
                 applied += accept_pull(source, master, data, local)
                 break
             except (KeyError, TypeError, ValueError, requests.RequestException):
                 continue
+        if data is None or (not data.get('shared_more') and start + MAX_CHANGES >= len(ids)):
+            break
+        page += 1
     return applied

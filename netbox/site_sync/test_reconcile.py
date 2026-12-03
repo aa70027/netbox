@@ -26,6 +26,9 @@ class FixtureRack(models.Model):
 
 
 class FixtureSite(models.Model):
+    region = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    group = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    tenant = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
     name = models.CharField(max_length=100, unique=True)
     slug = models.SlugField()
     status = models.CharField(max_length=50, default='active')
@@ -110,7 +113,7 @@ class ReconciliationTest(TransactionTestCase):
             ChangeOutcome.Status.APPLIED,
         )
 
-    def test_cross_site_edit_requires_both_permissions_and_delete_is_staged(self):
+    def test_cross_site_edit_requires_both_permissions_and_delete_preserves_dependencies(self):
         original = self.change(self.sender, {'name': 'Office', 'slug': 'office'})
         self.assertEqual(apply_change(original).status, ChangeOutcome.Status.APPLIED)
         denied = self.change(self.other, {'description': 'Forbidden'}, original.revision)
@@ -121,9 +124,14 @@ class ReconciliationTest(TransactionTestCase):
         allowed = self.change(self.other, {'description': 'Allowed'}, original.revision)
         self.assertEqual(apply_change(allowed).status, ChangeOutcome.Status.APPLIED)
         self.assertEqual(FixtureSite.objects.get().description, 'Allowed')
+        rack = FixtureRack.objects.create(name='Dependent Rack', site=FixtureSite.objects.get())
         delete = self.change(self.sender, {}, allowed.revision, deleted=True)
         self.assertEqual(apply_change(delete).status, ChangeOutcome.Status.PENDING)
         self.assertTrue(FixtureSite.objects.exists())
+        rack.delete()
+        self.assertEqual(apply_change(delete).status, ChangeOutcome.Status.APPLIED)
+        self.assertFalse(FixtureSite.objects.exists())
+        self.assertEqual(apply_change(delete).status, ChangeOutcome.Status.APPLIED)
 
 
     def test_rack_is_retried_after_its_site_arrives_and_resolves_local_foreign_key(self):
@@ -170,7 +178,8 @@ class ReconciliationTest(TransactionTestCase):
 
     def test_pull_preserves_unsent_local_change(self):
         source, master, version = uuid4(), uuid4(), uuid4()
-        fields = ('name', 'slug', 'status', 'description', 'facility', 'physical_address', 'shipping_address')
+        fields = ('name', 'slug', 'status', 'description', 'facility', 'physical_address', 'shipping_address',
+                  'region', 'group', 'tenant')
         record = FixtureSite.objects.create(name='Office', slug='office')
         baseline = {field: getattr(record, field) for field in fields}
         identity = str(uuid4())

@@ -5,10 +5,13 @@ from uuid import UUID
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, router, transaction
+from django.db.backends.postgresql.psycopg_any import NumericRange
+from django.db.models.deletion import Collector, ProtectedError, RestrictedError
 from django.utils import timezone
 
 from core.site_sync import RevisionDecision, evaluate_revision
+from utilities.data import get_inclusive_integer_range_bounds
 
 from .models import ChangeOutcome, IncomingChange, Peer, SyncedRecord
 
@@ -16,6 +19,10 @@ Status = ChangeOutcome.Status
 
 # Explicitly map mutable operational fields. Cross-site relations use record UUIDs, never local PKs.
 MODELS = {
+    'tenancy.tenantgroup': (
+        ('name', 'slug', 'description'), {'parent': 'tenancy.tenantgroup'},
+    ),
+    'tenancy.tenant': (('name', 'slug', 'description'), {'group': 'tenancy.tenantgroup'}),
     'dcim.manufacturer': (('name', 'slug', 'description'), {}),
     'dcim.devicerole': (('name', 'slug', 'description', 'color', 'vm_role'), {}),
     'dcim.platform': (
@@ -25,9 +32,11 @@ MODELS = {
         ('model', 'slug', 'description', 'part_number', 'u_height', 'is_full_depth', 'exclude_from_utilization'),
         {'manufacturer': 'dcim.manufacturer', 'default_platform': 'dcim.platform'},
     ),
+    'dcim.region': (('name', 'slug', 'description'), {'parent': 'dcim.region'}),
+    'dcim.sitegroup': (('name', 'slug', 'description'), {'parent': 'dcim.sitegroup'}),
     'dcim.site': (
         ('name', 'slug', 'status', 'description', 'facility', 'physical_address', 'shipping_address'),
-        {},
+        {'region': 'dcim.region', 'group': 'dcim.sitegroup', 'tenant': 'tenancy.tenant'},
     ),
     'dcim.location': (
         ('name', 'slug', 'description', 'status'), {'site': 'dcim.site', 'parent': 'dcim.location'},
@@ -46,11 +55,47 @@ MODELS = {
         ('name', 'label', 'description', 'type', 'enabled', 'mgmt_only', 'speed', 'duplex', 'mtu', 'mark_connected'),
         {'device': 'dcim.device'},
     ),
-    'dcim.cable': (('type', 'status', 'label', 'color', 'length', 'length_unit'), {}),
-    'tenancy.tenantgroup': (
-        ('name', 'slug', 'description'), {'parent': 'tenancy.tenantgroup'},
+    'dcim.consoleport': (
+        ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device'},
     ),
-    'tenancy.tenant': (('name', 'slug', 'description'), {'group': 'tenancy.tenantgroup'}),
+    'dcim.consoleserverport': (
+        ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device'},
+    ),
+    'dcim.powerport': (
+        ('name', 'label', 'description', 'type', 'maximum_draw', 'allocated_draw', 'mark_connected'),
+        {'device': 'dcim.device'},
+    ),
+    'dcim.poweroutlet': (
+        ('name', 'label', 'description', 'type', 'status', 'feed_leg', 'mark_connected'),
+        {'device': 'dcim.device', 'power_port': 'dcim.powerport'},
+    ),
+    'dcim.frontport': (
+        ('name', 'label', 'description', 'type', 'color', 'positions', 'mark_connected'), {'device': 'dcim.device'},
+    ),
+    'dcim.rearport': (
+        ('name', 'label', 'description', 'type', 'color', 'positions', 'mark_connected'), {'device': 'dcim.device'},
+    ),
+    'dcim.powerpanel': (
+        ('name', 'description'), {'site': 'dcim.site', 'location': 'dcim.location'},
+    ),
+    'dcim.powerfeed': (
+        ('name', 'status', 'type', 'supply', 'phase', 'voltage', 'amperage', 'max_utilization', 'description'),
+        {'power_panel': 'dcim.powerpanel', 'rack': 'dcim.rack', 'tenant': 'tenancy.tenant'},
+    ),
+    'circuits.provider': (('name', 'slug', 'description'), {}),
+    'circuits.provideraccount': (('name', 'account', 'description'), {'provider': 'circuits.provider'}),
+    'circuits.providernetwork': (('name', 'service_id', 'description'), {'provider': 'circuits.provider'}),
+    'circuits.circuittype': (('name', 'slug', 'description'), {}),
+    'circuits.circuit': (
+        ('cid', 'status', 'description', 'install_date', 'termination_date', 'commit_rate'),
+        {'provider': 'circuits.provider', 'provider_account': 'circuits.provideraccount',
+         'type': 'circuits.circuittype', 'tenant': 'tenancy.tenant'},
+    ),
+    'circuits.circuittermination': (
+        ('term_side', 'port_speed', 'upstream_speed', 'xconnect_id', 'pp_info', 'description'),
+        {'circuit': 'circuits.circuit'},
+    ),
+    'dcim.cable': (('type', 'status', 'label', 'color', 'length', 'length_unit', 'profile'), {}),
     'virtualization.clustertype': (('name', 'slug', 'description'), {}),
     'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
     'virtualization.cluster': (
@@ -71,8 +116,11 @@ MODELS = {
     ),
     'ipam.role': (('name', 'slug', 'description', 'weight'), {}),
     'ipam.vrf': (('name', 'rd', 'description', 'enforce_unique'), {}),
+    'ipam.vlangroup': (('name', 'slug', 'description', 'vid_ranges'), {'tenant': 'tenancy.tenant'}),
     'ipam.vlan': (
-        ('vid', 'name', 'status', 'description'), {'site': 'dcim.site', 'role': 'ipam.role'},
+        ('vid', 'name', 'status', 'description', 'qinq_role'),
+        {'site': 'dcim.site', 'role': 'ipam.role', 'group': 'ipam.vlangroup',
+         'qinq_svlan': 'ipam.vlan', 'tenant': 'tenancy.tenant'},
     ),
     'ipam.prefix': (
         ('prefix', 'status', 'description', 'is_pool', 'mark_utilized'),
@@ -90,6 +138,24 @@ MODELS = {
 
 CABLE_ENDS = ('a_terminations', 'b_terminations')
 INTERFACE_MODELS = ('dcim.interface', 'virtualization.vminterface')
+CABLE_TERMINALS = (
+    'dcim.interface', 'dcim.consoleport', 'dcim.consoleserverport', 'dcim.powerport', 'dcim.poweroutlet',
+    'dcim.frontport', 'dcim.rearport', 'dcim.powerfeed', 'circuits.circuittermination',
+)
+SCOPE_MODELS = ('dcim.region', 'dcim.sitegroup', 'dcim.site', 'dcim.location', 'virtualization.cluster')
+SHARED_CATALOG_MODELS = frozenset({
+    'dcim.manufacturer', 'dcim.devicerole', 'dcim.devicetype', 'dcim.platform',
+    'ipam.role', 'tenancy.tenant', 'tenancy.tenantgroup',
+    'virtualization.clustertype', 'virtualization.clustergroup',
+    'circuits.provider', 'circuits.provideraccount', 'circuits.circuittype',
+})
+GENERIC_RELATIONS = {
+    'circuits.circuittermination': {'termination': ('termination', (*SCOPE_MODELS[:-1], 'circuits.providernetwork'))},
+    'ipam.ipaddress': {'interface': ('assigned_object', INTERFACE_MODELS)},
+    'ipam.prefix': {'scope': ('scope', SCOPE_MODELS)},
+    'ipam.vlangroup': {'scope': ('scope', (*SCOPE_MODELS, 'dcim.rack', 'virtualization.clustergroup'))},
+    'virtualization.cluster': {'scope': ('scope', SCOPE_MODELS[:-1])},
+}
 
 
 class MissingDependency(ValidationError):
@@ -98,6 +164,8 @@ class MissingDependency(ValidationError):
 
 def scalar(record, field):
     value = getattr(record, field)
+    if field == 'vid_ranges':
+        return [list(get_inclusive_integer_range_bounds(interval)) for interval in value]
     if isinstance(value, Decimal):
         return format(value.normalize(), 'f')
     if value is not None and type(value) not in (bool, int, str):
@@ -117,20 +185,30 @@ def source_reference(label, local_id):
     return str(ref.identity) if ref else {'unmapped_local_id': local_id}
 
 
-def snapshot(record, fields, relations):
+def serialize_inventory(record, fields, relations, reference, label=None):
+    label = label or record._meta.label_lower
     values = {name: scalar(record, name) for name in fields}
-    for field, label in relations.items():
-        values[field] = source_reference(label, getattr(record, f'{field}_id'))
-    if record._meta.label_lower == 'dcim.cable':
+    for field, model in relations.items():
+        values[field] = reference(model, getattr(record, f'{field}_id'))
+    for field, (attribute, models) in GENERIC_RELATIONS.get(label, {}).items():
+        related = getattr(record, attribute)
+        if related and related._meta.label_lower not in models:
+            raise ValidationError('Unsupported generic relationship.')
+        values[field] = reference(related._meta.label_lower, related.pk) if related else None
+    if label == 'dcim.cable':
         for end in CABLE_ENDS:
-            values[end] = [
-                source_reference(item._meta.label_lower, item.pk)
-                for item in getattr(record, end)
-            ]
-    if record._meta.label_lower == 'ipam.ipaddress':
-        related = record.assigned_object
-        values['interface'] = source_reference(related._meta.label_lower, related.pk) if related else None
+            terminals = getattr(record, end)
+            if any(item._meta.label_lower not in CABLE_TERMINALS for item in terminals):
+                raise ValidationError('Unsupported cable endpoint.')
+            values[end] = [reference(item._meta.label_lower, item.pk) for item in terminals]
     return values
+
+
+def snapshot(record, fields, relations):
+    try:
+        return serialize_inventory(record, fields, relations, source_reference)
+    except ValidationError:
+        return {'unsupported_relationship': {'model': record._meta.label_lower}}
 
 
 def resolve_reference(identity, label, peer):
@@ -144,7 +222,9 @@ def resolve_reference(identity, label, peer):
     target = SyncedRecord.objects.filter(identity=identity, model__in=labels).first()
     if not target:
         raise MissingDependency('Unresolved relationship.')
-    if target.owner_id != peer.pk and not (peer.two_way and peer.can_edit_other_sites):
+    if target.owner_id != peer.pk and not (
+        peer.two_way and (peer.can_edit_other_sites or peer.share_inventory and target.model in SHARED_CATALOG_MODELS)
+    ):
         raise ValidationError('Relationship outside site scope.')
     record = record_model(target.model).objects.select_for_update(of=('self',)).filter(pk=target.local_id).first()
     if not record:
@@ -152,9 +232,27 @@ def resolve_reference(identity, label, peer):
     return record
 
 
+def deserialize_scalar(model, field, value):
+    if field == 'vid_ranges':
+        if not isinstance(value, list) or not 1 <= len(value) <= 4094:
+            raise ValidationError('Expected VLAN ID ranges.')
+        ranges = []
+        for bounds in value:
+            if (
+                not isinstance(bounds, list) or len(bounds) != 2 or any(type(bound) is not int for bound in bounds)
+                or not 1 <= bounds[0] <= bounds[1] <= 4094
+            ):
+                raise ValidationError('Invalid VLAN ID range.')
+            ranges.append(NumericRange(bounds[0], bounds[1] + 1))
+        return ranges
+    if value is not None and type(value) not in (str, bool, int):
+        raise ValidationError('Expected a scalar value.')
+    return model._meta.get_field(field).to_python(value)
+
+
 def incoming_values(change, fields, relations, model, peer):
     endpoints = CABLE_ENDS if change.model == 'dcim.cable' else ()
-    generic = {'interface': ('assigned_object', INTERFACE_MODELS)} if change.model == 'ipam.ipaddress' else {}
+    generic = GENERIC_RELATIONS.get(change.model, {})
     if not set(change.values) <= set(fields) | relations.keys() | set(endpoints) | generic.keys():
         raise ValidationError('Unsupported fields.')
     values = {}
@@ -162,7 +260,7 @@ def incoming_values(change, fields, relations, model, peer):
         if field in endpoints:
             if not isinstance(value, list) or not 1 <= len(value) <= 64:
                 raise ValidationError('Expected a bounded list of interface IDs.')
-            values[field] = [resolve_reference(identity, 'dcim.interface', peer) for identity in value]
+            values[field] = [resolve_reference(identity, CABLE_TERMINALS, peer) for identity in value]
         elif field in generic:
             attr, label = generic[field]
             values[attr] = resolve_reference(value, label, peer) if value else None
@@ -172,10 +270,31 @@ def incoming_values(change, fields, relations, model, peer):
             else:
                 values[f'{field}_id'] = resolve_reference(value, relations[field], peer).pk
         else:
-            if value is not None and type(value) not in (str, bool, int):
-                raise ValidationError('Expected a scalar value.')
-            values[field] = model._meta.get_field(field).to_python(value)
+            values[field] = deserialize_scalar(model, field, value)
     return values
+
+
+def delete_record(obj):
+    """Apply a leaf deletion without implicitly deleting or detaching another operational record."""
+    collector = Collector(using=router.db_for_write(type(obj), instance=obj))
+    try:
+        collector.collect([obj])
+    except (ProtectedError, RestrictedError) as exc:
+        raise MissingDependency('Dependent records still refer to this object.') from exc
+    derived = {'dcim.cabletermination', 'dcim.cablepath'} if obj._meta.label_lower == 'dcim.cable' else set()
+    if (
+        any(item != obj for model, instances in collector.data.items() if model._meta.label_lower not in derived
+            for item in instances)
+        or any(queryset.exists() for queryset in collector.fast_deletes if queryset.model._meta.label_lower not in derived)
+        or any(
+            rows.exists() if hasattr(rows, 'exists') else bool(rows)
+            for (field, _), groups in collector.field_updates.items()
+            if not (obj._meta.label_lower == 'dcim.cable' and field.name == 'cable')
+            for rows in groups
+        )
+    ):
+        raise MissingDependency('This deletion would change related records.')
+    obj.delete()
 
 
 @transaction.atomic
@@ -186,7 +305,7 @@ def apply_change(change, *, resolve=False):
         return ChangeOutcome.objects.update_or_create(
             change=change, defaults={'status': Status.REJECTED, 'reason': 'disabled_peer'},
         )[0]
-    if change.model not in MODELS or change.deleted:
+    if change.model not in MODELS:
         return ChangeOutcome.objects.update_or_create(
             change=change, defaults={'status': Status.PENDING, 'reason': 'unsupported_operation'},
         )[0]
@@ -217,7 +336,9 @@ def apply_change(change, *, resolve=False):
         )[0]
 
     if not resolve and (decision == RevisionDecision.CONFLICT or (
-        mapping and (obj is None or current_values != mapping.snapshot)
+        mapping and mapping.local_id is not None and (
+            obj is None or any(current_values.get(field) != value for field, value in mapping.snapshot.items())
+        )
     )):
         return ChangeOutcome.objects.update_or_create(change=change, defaults={
             'status': Status.CONFLICT, 'reason': 'revision_conflict',
@@ -226,16 +347,24 @@ def apply_change(change, *, resolve=False):
 
     try:
         with transaction.atomic():
-            obj = obj or model()
-            for field, value in incoming_values(change, fields, relations, model, peer).items():
-                setattr(obj, field, value)
-            obj.full_clean()
-            obj.save()
             if mapping is None:
                 mapping = SyncedRecord(identity=change.record_id, owner=peer, model=change.model)
-            mapping.local_id = obj.pk
+            if change.deleted:
+                if obj:
+                    delete_record(obj)
+                mapping.local_id = None
+                mapping.snapshot = {}
+            else:
+                obj = obj or model()
+                for field, value in incoming_values(change, fields, relations, model, peer).items():
+                    setattr(obj, field, value)
+                obj.full_clean()
+                obj.save()
+                mapping.local_id = obj.pk
+                mapping.snapshot = snapshot(obj, fields, relations)
             mapping.revision = change.revision
-            mapping.snapshot = snapshot(obj, fields, relations)
+            if not mapping._state.adding:
+                mapping.generation += 1
             mapping.save()
     except MissingDependency:
         return ChangeOutcome.objects.update_or_create(change=change, defaults={

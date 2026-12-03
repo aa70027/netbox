@@ -4,7 +4,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from django.conf import settings
-from django.core.exceptions import RequestDataTooBig
+from django.core.exceptions import RequestDataTooBig, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
@@ -16,7 +16,7 @@ from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope, rec
 
 from .credentials import peer_key
 from .models import IncomingChange, Peer, Receipt, ReceiveError
-from .reconcile import CABLE_ENDS, MODELS
+from .reconcile import CABLE_ENDS, GENERIC_RELATIONS, MODELS, deserialize_scalar
 
 MAX_BATCH_BYTES = 512 * 1024
 MAX_CHANGES = 200
@@ -50,7 +50,7 @@ def parse_changes(body):
         if revision in result or type(deleted) is not bool or not isinstance(values, dict) or (deleted and values):
             raise ValueError('Invalid revision or values')
         fields, relations = MODELS[model]
-        extra = set(CABLE_ENDS) if model == 'dcim.cable' else {'interface'} if model == 'ipam.ipaddress' else set()
+        extra = set(CABLE_ENDS) if model == 'dcim.cable' else GENERIC_RELATIONS.get(model, {}).keys()
         if set(values) - (set(fields) | relations.keys() | extra):
             raise ValueError('Unsupported change fields.')
         for field, value in values.items():
@@ -62,6 +62,11 @@ def parse_changes(body):
             elif field in relations or field in extra:
                 if value is not None:
                     UUID(value)
+            elif field == 'vid_ranges':
+                try:
+                    deserialize_scalar(None, field, value)
+                except ValidationError as exc:
+                    raise ValueError('Invalid VLAN ID ranges.') from exc
             elif value is not None and type(value) not in (bool, int, str):
                 raise ValueError('Invalid scalar value.')
 

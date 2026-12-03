@@ -244,7 +244,12 @@ class SiteSynchronizationJob(JobRunner):
         from site_sync.scheduling import scheduled_after, slave_state
 
         if settings.SITE_SYNC_MODE == 'master':
+            from site_sync.models import Peer
+            from site_sync.publication import register_master_inventory
+
             call_command('reconcile_site_sync')
+            if settings.SITE_SYNC_IDENTITY and Peer.objects.filter(enabled=True, two_way=True, share_inventory=True).exists():
+                register_master_inventory(settings.SITE_SYNC_IDENTITY)
         elif settings.SITE_SYNC_MODE == 'slave':
             config = slave_configuration()
             state = slave_state(create=True, config=config)

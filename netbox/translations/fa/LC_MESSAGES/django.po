@@ -20878,3 +20878,9 @@ msgstr "هفته"
 
 msgid "Months"
 msgstr "ماه"
+
+msgid "Publish shared inventory to this Slave"
+msgstr "ارسال موجودی مشترک به این سرور Slave"
+
+msgid "Shared inventory requires two-way synchronization."
+msgstr "ارسال موجودی مشترک به همگام‌سازی دوطرفه نیاز دارد."

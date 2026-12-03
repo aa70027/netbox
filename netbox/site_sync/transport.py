@@ -4,6 +4,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
 
+from django.core.exceptions import ValidationError
 from django.core.management.base import CommandError
 from django.db import transaction
 from django.utils import timezone
@@ -12,12 +13,14 @@ from core.site_sync import SyncDirection, SyncEnvelope, receipt_signature
 
 from .config import slave_configuration
 from .credentials import master_key
-from .models import OutgoingState
-from .reconcile import CABLE_ENDS, INTERFACE_MODELS, MODELS, record_model, scalar
+from .models import OutgoingState, ReplicaRecord
+from .reconcile import MODELS, record_model, serialize_inventory
 from .views import MAX_BATCH_BYTES, MAX_CHANGES
 
 
-def wire_id(source, label, pk):
+def wire_id(source, label, pk, replicas=None):
+    if replicas is not None and (label, pk) in replicas:
+        return replicas[(label, pk)].identity
     return uuid5(source, f'{label}:{pk}')
 
 
@@ -34,37 +37,29 @@ def prepare(source, recipient):
     changes = []
     remaining = 0
     batch_full = False
+    existing_ids = set()
+    replicas = {
+        (record.model, record.local_id): record for record in ReplicaRecord.objects.filter(
+            master=recipient, local_id__isnull=False,
+        )
+    }
     for label, (fields, relations) in MODELS.items():
         rows = record_model(label).objects.order_by('pk').iterator()
         for row in rows:
-            identity = str(wire_id(source, label, row.pk))
-            values = {field: scalar(row, field) for field in fields}
-            if label == 'dcim.cable':
-                ends = {end: list(getattr(row, end)) for end in CABLE_ENDS}
-                if row.profile or any(
-                    not items or any(item._meta.label_lower != 'dcim.interface' for item in items)
-                    for items in ends.values()
-                ):
-                    continue
-                values.update({
-                    end: [str(wire_id(source, 'dcim.interface', item.pk)) for item in items]
-                    for end, items in ends.items()
-                })
-            if label == 'ipam.ipaddress':
-                related = row.assigned_object
-                if related and related._meta.label_lower not in INTERFACE_MODELS:
-                    continue
-                values['interface'] = str(wire_id(source, related._meta.label_lower, related.pk)) if related else None
-            if label == 'ipam.vlan' and (row.group_id or row.qinq_svlan_id or row.qinq_role):
+            identity = str(wire_id(source, label, row.pk, replicas))
+            existing_ids.add(identity)
+            if (replica := replicas.get((label, row.pk))) and not replica.editable:
                 continue
-            if label in ('ipam.prefix', 'virtualization.cluster') and row.scope_id:
+            def reference(model, pk):
+                return str(wire_id(source, model, pk, replicas)) if pk else None
+            try:
+                values = serialize_inventory(row, fields, relations, reference, label)
+            except ValidationError:
                 continue
-            for field, linked_model in relations.items():
-                local_id = getattr(row, f'{field}_id')
-                values[field] = str(wire_id(source, linked_model, local_id)) if local_id else None
             digest = sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
             previous = state.acknowledged.get(identity)
-            if previous and previous['digest'] == digest:
+            if previous and previous['digest'] == digest and not previous.get('deleted'):
+                previous.setdefault('model', label)
                 continue
             remaining += 1
             if batch_full:
@@ -81,11 +76,27 @@ def prepare(source, recipient):
                 continue
             changes.append(change)
 
+    for identity, previous in reversed(list(state.acknowledged.items())):
+        label = previous.get('model')
+        if identity in existing_ids or not label or previous.get('deleted') or label not in MODELS or previous.get('readonly'):
+            continue
+        remaining += 1
+        if batch_full:
+            continue
+        change = {
+            'record_id': identity, 'revision': str(uuid4()), 'base_revision': previous['revision'],
+            'model': label, 'deleted': True, 'values': {},
+        }
+        if len(changes) == MAX_CHANGES or len(encode([*changes, change])) > MAX_BATCH_BYTES:
+            batch_full = True
+            continue
+        changes.append(change)
+
     # An empty batch is an authenticated heartbeat for successful contact with Master.
     state.pending_id = uuid4()
     state.pending = changes
     state.remaining = remaining
-    state.save(update_fields=('pending_id', 'pending', 'remaining'))
+    state.save(update_fields=('pending_id', 'pending', 'remaining', 'acknowledged'))
     return state.pending_id, changes
 
 
@@ -107,7 +118,7 @@ def acknowledge(source, recipient, token, message_id, receipt):
         return False
     for change in state.pending:
         state.acknowledged[change['record_id']] = {
-            'revision': change['revision'],
+            'revision': change['revision'], 'model': change['model'], 'deleted': change['deleted'],
             'digest': sha256(json.dumps(change['values'], sort_keys=True).encode()).hexdigest(),
         }
     state.cycle_sent += len(state.pending)

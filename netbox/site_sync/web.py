@@ -107,11 +107,12 @@ class PeerForm(forms.ModelForm):
                             widget=forms.PasswordInput)
     class Meta:
         model = Peer
-        fields = ('identity', 'name', 'description', 'enabled', 'two_way', 'can_edit_other_sites')
+        fields = ('identity', 'name', 'description', 'enabled', 'two_way', 'share_inventory', 'can_edit_other_sites')
         labels = {
             'identity': _('Site identifier'), 'name': _('Name'), 'description': _('Description'),
             'enabled': _('Enabled'), 'two_way': _('Two-way'),
             'can_edit_other_sites': _('Can edit records owned by other sites'),
+            'share_inventory': _('Publish shared inventory to this Slave'),
         }
 
     def __init__(self, *args, **kwargs):
@@ -121,6 +122,8 @@ class PeerForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        if data.get('share_inventory') and not data.get('two_way'):
+            self.add_error('share_inventory', _('Shared inventory requires two-way synchronization.'))
         if data.get('can_edit_other_sites') and not data.get('two_way'):
             self.add_error('can_edit_other_sites', _('Cross-site editing requires two-way synchronization.'))
         return data

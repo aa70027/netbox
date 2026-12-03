@@ -11,6 +11,7 @@ class Peer(models.Model):
     encrypted_key = models.TextField(blank=True, editable=False)
     enabled = models.BooleanField(default=True)
     two_way = models.BooleanField(default=False)
+    share_inventory = models.BooleanField(default=False)
     can_edit_other_sites = models.BooleanField(default=False)
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
@@ -54,8 +55,9 @@ class SyncedRecord(models.Model):
     identity = models.UUIDField(primary_key=True)
     owner = models.ForeignKey(Peer, on_delete=models.PROTECT)
     model = models.CharField(max_length=64)
-    local_id = models.PositiveBigIntegerField()
+    local_id = models.PositiveBigIntegerField(null=True)
     revision = models.UUIDField()
+    generation = models.PositiveBigIntegerField(default=1)
     snapshot = models.JSONField(default=dict)
 
     class Meta:
@@ -119,3 +121,19 @@ class SlaveSettings(models.Model):
     ))
     enable_pull = models.BooleanField(default=False)
     encrypted_key = models.TextField(blank=True, editable=False)
+
+
+class ReplicaRecord(models.Model):
+    """Network identity for an object imported from the Master into this Slave."""
+
+    identity = models.UUIDField(primary_key=True)
+    master = models.UUIDField(db_index=True)
+    model = models.CharField(max_length=64)
+    local_id = models.PositiveBigIntegerField(null=True)
+    editable = models.BooleanField(default=False)
+    generation = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('model', 'local_id'), name='site_sync_unique_imported_record'),
+        ]

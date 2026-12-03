@@ -14,7 +14,7 @@
         method: 'POST', headers: localHeaders(), credentials: 'same-origin', body: JSON.stringify({ page }),
       });
       if (!request.ok || request.status === 204) return;
-      const { message_id, urls, body, headers } = await request.json();
+      const { message_id, urls, body, headers, local_more } = await request.json();
       let accepted = false;
       for (const url of urls) {
         try {
@@ -34,6 +34,7 @@
             body: JSON.stringify({ message_id, body: await response.text(), headers: proof }),
           });
           if (result.ok) {
+            if (!(await result.json()).shared_more && !local_more) return;
             accepted = true;
             break;
           }

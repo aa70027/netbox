@@ -72,6 +72,16 @@ class SiteSyncInboxTest(TestCase):
         )
         self.assertFalse(Receipt.objects.exists())
 
+    def test_vlan_group_receipt_accepts_ranges_and_rejects_malformed_bounds(self):
+        group = self.change | {
+            'model': 'ipam.vlangroup',
+            'values': {'name': 'Operations', 'vid_ranges': [[20, 40], [100, 200]]},
+        }
+        malformed = group | {'values': {'vid_ranges': [[40, 20]]}}
+        self.assertEqual(self.send([malformed]).status_code, 400)
+        self.assertEqual(self.send([group]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, group['values'])
+
     def test_insecure_and_standalone_requests_are_rejected(self):
         self.assertEqual(self.send([], secure=False).status_code, 400)
         with override_settings(SITE_SYNC_MODE='standalone'):

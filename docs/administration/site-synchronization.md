@@ -4,7 +4,7 @@ Enable the experimental synchronization service by setting `SITE_SYNC_MODE` to `
 
 ## Master
 
-Set `SITE_SYNC_IDENTITY` to a UUID for the central installation. From the superuser menu, open **Site synchronization** and register each Slave with its own UUID and a unique shared token. The token is encrypted at rest using the installation's `SECRET_KEY`; the form does not redisplay it. The two-way setting permits a Slave to retrieve Master edits to supported records originally owned by that Slave. The cross-site edit setting controls writes to foreign identities if a Slave already has them.
+Set `SITE_SYNC_IDENTITY` to a UUID for the central installation. From the superuser menu, open **Site synchronization** and register each Slave with its own UUID and a unique shared token. The token is encrypted at rest using the installation's `SECRET_KEY`; the form does not redisplay it. The two-way setting permits a Slave to retrieve Master edits to supported records originally owned by that Slave. Enable **Publish shared inventory to this Slave** to distribute supported records from the Master and other sites. Enable cross-site editing separately to allow writes to other owners’ records.
 
 For browser relay, set `SITE_SYNC_RELAY_ORIGINS` to the HTTPS origins of the permitted Slave installations. Include only the scheme, host and optional port. Use normal HTTPS certificate verification.
 
@@ -18,4 +18,4 @@ The Master automatically checks its inbox when its scheduler and worker are acti
 
 ## Scope of the development implementation
 
-The synchronization registry explicitly lists supported operational fields. Users, permissions, API tokens, configuration, and media files are excluded. Some cable profiles and endpoint types, scoped IPAM records, deletion propagation, and publishing Master-created or other-site records to Slaves are outside the current implementation. The progress percentage counts receipt of queued batches. The Master report and conflict view track their subsequent application.
+The synchronization registry explicitly lists supported operational fields. Users, permissions, API tokens, configuration, and media files are excluded. The registry covers core DCIM, selected cable profiles and endpoints, scoped prefixes and VLAN groups, physical circuits, power feeds, and selected virtualization records. Deletions are retried when dependent records would otherwise be deleted or detached. Unsupported models and fields, such as virtual circuits and wireless LANs, remain local. The progress percentage counts receipt of queued batches. The Master report and conflict view track their subsequent application.
