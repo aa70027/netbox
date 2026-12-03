@@ -1,3 +1,6 @@
+from decimal import Decimal
+from uuid import UUID
+
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -11,49 +14,115 @@ Status = ChangeOutcome.Status
 
 # Explicitly map mutable operational fields. Cross-site relations use record UUIDs, never local PKs.
 MODELS = {
+    'dcim.manufacturer': (('name', 'slug', 'description'), {}),
+    'dcim.devicerole': (('name', 'slug', 'description', 'color', 'vm_role'), {}),
+    'dcim.platform': (
+        ('name', 'slug', 'description'), {'manufacturer': 'dcim.manufacturer'},
+    ),
+    'dcim.devicetype': (
+        ('model', 'slug', 'description', 'part_number', 'u_height', 'is_full_depth', 'exclude_from_utilization'),
+        {'manufacturer': 'dcim.manufacturer', 'default_platform': 'dcim.platform'},
+    ),
     'dcim.site': (
         ('name', 'slug', 'status', 'description', 'facility', 'physical_address', 'shipping_address'),
         {},
     ),
-    'dcim.rack': (('name', 'status', 'description', 'facility_id'), {'site': 'dcim.site'}),
+    'dcim.location': (
+        ('name', 'slug', 'description', 'status'), {'site': 'dcim.site', 'parent': 'dcim.location'},
+    ),
+    'dcim.rack': (
+        ('name', 'status', 'description', 'facility_id'), {'site': 'dcim.site', 'location': 'dcim.location'},
+    ),
+    'dcim.device': (
+        ('name', 'serial', 'asset_tag', 'description', 'status', 'position', 'face'),
+        {
+            'site': 'dcim.site', 'location': 'dcim.location', 'rack': 'dcim.rack', 'role': 'dcim.devicerole',
+            'device_type': 'dcim.devicetype', 'platform': 'dcim.platform',
+        },
+    ),
+    'dcim.interface': (
+        ('name', 'label', 'description', 'type', 'enabled', 'mgmt_only', 'speed', 'duplex', 'mtu', 'mark_connected'),
+        {'device': 'dcim.device'},
+    ),
+    'dcim.cable': (('type', 'status', 'label', 'color', 'length', 'length_unit'), {}),
 }
+
+CABLE_ENDS = ('a_terminations', 'b_terminations')
+
+
+class MissingDependency(ValidationError):
+    pass
+
+
+def scalar(record, field):
+    value = getattr(record, field)
+    if isinstance(value, Decimal):
+        return format(value.normalize(), 'f')
+    return value
+
 
 
 def record_model(label):
     return apps.get_model(label)
 
 
+def source_reference(label, local_id):
+    if local_id is None:
+        return None
+    ref = SyncedRecord.objects.filter(model=label, local_id=local_id).first()
+    return str(ref.identity) if ref else {'unmapped_local_id': local_id}
+
+
 def snapshot(record, fields, relations):
-    values = {name: getattr(record, name) for name in fields}
+    values = {name: scalar(record, name) for name in fields}
     for field, label in relations.items():
-        ref = SyncedRecord.objects.filter(model=label, local_id=getattr(record, f'{field}_id')).first()
-        local_id = getattr(record, f'{field}_id')
-        values[field] = str(ref.identity) if ref else {'unmapped_local_id': local_id}
+        values[field] = source_reference(label, getattr(record, f'{field}_id'))
+    if record._meta.label_lower == 'dcim.cable':
+        for end in CABLE_ENDS:
+            values[end] = [
+                source_reference(item._meta.label_lower, item.pk)
+                for item in getattr(record, end)
+            ]
     return values
 
 
-def incoming_values(change, fields, relations):
-    if not set(change.values) <= set(fields) | relations.keys():
+def resolve_reference(identity, label, peer):
+    if not isinstance(identity, str):
+        raise ValidationError('Expected a network-wide record ID.')
+    try:
+        identity = UUID(identity)
+    except ValueError as exc:
+        raise ValidationError('Invalid network-wide record ID.') from exc
+    target = SyncedRecord.objects.filter(identity=identity, model=label).first()
+    if not target:
+        raise MissingDependency('Unresolved relationship.')
+    if target.owner_id != peer.pk and not (peer.two_way and peer.can_edit_other_sites):
+        raise ValidationError('Relationship outside site scope.')
+    record = record_model(target.model).objects.select_for_update().filter(pk=target.local_id).first()
+    if not record:
+        raise MissingDependency('Referenced record no longer exists.')
+    return record
+
+
+def incoming_values(change, fields, relations, model, peer):
+    endpoints = CABLE_ENDS if change.model == 'dcim.cable' else ()
+    if not set(change.values) <= set(fields) | relations.keys() | set(endpoints):
         raise ValidationError('Unsupported fields.')
     values = {}
     for field, value in change.values.items():
-        if field in relations:
-            try:
-                target = SyncedRecord.objects.get(identity=value, model=relations[field])
-            except (SyncedRecord.DoesNotExist, ValidationError) as exc:
-                raise ValidationError('Unresolved relationship.') from exc
-            # A peer may reference only its own records unless it is allowed to edit other sites.
-            if target.owner_id != change.receipt.peer_id and not (
-                change.receipt.peer.two_way and change.receipt.peer.can_edit_other_sites
-            ):
-                raise ValidationError('Relationship outside site scope.')
-            if not record_model(target.model).objects.filter(pk=target.local_id).exists():
-                raise ValidationError('Referenced record no longer exists.')
-            values[f'{field}_id'] = target.local_id
-        elif isinstance(value, str):
-            values[field] = value
+        if field in endpoints:
+            if not isinstance(value, list) or not 1 <= len(value) <= 64:
+                raise ValidationError('Expected a bounded list of interface IDs.')
+            values[field] = [resolve_reference(identity, 'dcim.interface', peer) for identity in value]
+        elif field in relations:
+            if value is None and model._meta.get_field(field).null:
+                values[f'{field}_id'] = None
+            else:
+                values[f'{field}_id'] = resolve_reference(value, relations[field], peer).pk
         else:
-            raise ValidationError('Expected a text value.')
+            if value is not None and type(value) not in (str, bool, int):
+                raise ValidationError('Expected a scalar value.')
+            values[field] = model._meta.get_field(field).to_python(value)
     return values
 
 
@@ -106,7 +175,7 @@ def apply_change(change, *, resolve=False):
     try:
         with transaction.atomic():
             obj = obj or model()
-            for field, value in incoming_values(change, fields, relations).items():
+            for field, value in incoming_values(change, fields, relations, model, peer).items():
                 setattr(obj, field, value)
             obj.full_clean()
             obj.save()
@@ -116,6 +185,10 @@ def apply_change(change, *, resolve=False):
             mapping.revision = change.revision
             mapping.snapshot = snapshot(obj, fields, relations)
             mapping.save()
+    except MissingDependency:
+        return ChangeOutcome.objects.update_or_create(change=change, defaults={
+            'status': Status.PENDING, 'reason': 'missing_dependency',
+        })[0]
     except (IntegrityError, ValidationError):
         return ChangeOutcome.objects.update_or_create(change=change, defaults={
             'status': Status.CONFLICT, 'reason': 'invalid_or_conflicting_record',

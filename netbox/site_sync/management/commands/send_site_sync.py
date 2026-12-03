@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from core.site_sync import SyncDirection, SyncEnvelope
 from site_sync.models import OutgoingState
-from site_sync.reconcile import MODELS, record_model
+from site_sync.reconcile import CABLE_ENDS, MODELS, record_model, scalar
 from site_sync.views import MAX_BATCH_BYTES, MAX_CHANGES
 
 
@@ -34,10 +34,21 @@ def prepare(source, recipient):
         rows = record_model(label).objects.order_by('pk').iterator()
         for row in rows:
             identity = str(wire_id(source, label, row.pk))
-            values = {field: getattr(row, field) for field in fields}
+            values = {field: scalar(row, field) for field in fields}
+            if label == 'dcim.cable':
+                ends = {end: list(getattr(row, end)) for end in CABLE_ENDS}
+                if row.profile or any(
+                    not items or any(item._meta.label_lower != 'dcim.interface' for item in items)
+                    for items in ends.values()
+                ):
+                    continue
+                values.update({
+                    end: [str(wire_id(source, 'dcim.interface', item.pk)) for item in items]
+                    for end, items in ends.items()
+                })
             for field, linked_model in relations.items():
-                if local_id := getattr(row, f'{field}_id'):
-                    values[field] = str(wire_id(source, linked_model, local_id))
+                local_id = getattr(row, f'{field}_id')
+                values[field] = str(wire_id(source, linked_model, local_id)) if local_id else None
             digest = sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
             previous = state.acknowledged.get(identity)
             if previous and previous['digest'] == digest:

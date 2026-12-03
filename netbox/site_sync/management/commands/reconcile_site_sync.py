@@ -31,7 +31,9 @@ class Command(BaseCommand):
         # Visit untouched entries before earlier pending entries so unsupported records do not block the inbox.
         base = IncomingChange.objects.select_related('receipt__peer').order_by('receipt__received', 'pk')
         untouched = list(base.filter(outcome__isnull=True)[:options['limit']])
-        for change in untouched:
+        retry = base.filter(outcome__status=ChangeOutcome.Status.PENDING, outcome__reason='missing_dependency')
+        pending = list(retry[:options['limit'] - len(untouched)])
+        for change in [*untouched, *pending]:
             outcome = apply_change(change)
             self.stdout.write(f'{change.revision} {outcome.status} {outcome.reason}'.rstrip())
 

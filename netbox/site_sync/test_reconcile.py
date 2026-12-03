@@ -11,6 +11,15 @@ from .reconcile import apply_change
 from .views import inbox
 
 
+class FixtureRack(models.Model):
+    name = models.CharField(max_length=100)
+    site = models.ForeignKey('FixtureSite', on_delete=models.PROTECT)
+    location = models.ForeignKey('FixtureSite', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    status = models.CharField(max_length=50, default='active')
+    description = models.CharField(max_length=200, blank=True)
+    facility_id = models.CharField(max_length=50, blank=True)
+
+
 class FixtureSite(models.Model):
     name = models.CharField(max_length=100, unique=True)
     slug = models.SlugField()
@@ -28,10 +37,12 @@ class ReconciliationTest(TransactionTestCase):
         super().setUpClass()
         with connection.schema_editor() as editor:
             editor.create_model(FixtureSite)
+            editor.create_model(FixtureRack)
 
     @classmethod
     def tearDownClass(cls):
         with connection.schema_editor() as editor:
+            editor.delete_model(FixtureRack)
             editor.delete_model(FixtureSite)
         super().tearDownClass()
 
@@ -39,7 +50,10 @@ class ReconciliationTest(TransactionTestCase):
         self.sender = Peer.objects.create(identity=uuid4(), name='Sender')
         self.other = Peer.objects.create(identity=uuid4(), name='Other', two_way=True)
         self.record_id = uuid4()
-        lookup = patch('site_sync.reconcile.record_model', return_value=FixtureSite)
+        lookup = patch(
+            'site_sync.reconcile.record_model',
+            side_effect={'dcim.site': FixtureSite, 'dcim.rack': FixtureRack}.__getitem__,
+        )
         lookup.start()
         self.addCleanup(lookup.stop)
 
@@ -86,6 +100,22 @@ class ReconciliationTest(TransactionTestCase):
         self.assertEqual(apply_change(delete).status, ChangeOutcome.Status.PENDING)
         self.assertTrue(FixtureSite.objects.exists())
 
+
+    def test_rack_is_retried_after_its_site_arrives_and_resolves_local_foreign_key(self):
+        rack = self.change(self.sender, {'name': 'Rack 1', 'site': str(self.record_id), 'location': None})
+        rack.model = 'dcim.rack'
+        rack.record_id = uuid4()
+        rack.save()
+        waiting = apply_change(rack)
+        self.assertEqual(waiting.status, ChangeOutcome.Status.PENDING)
+        self.assertEqual(waiting.reason, 'missing_dependency')
+        self.assertFalse(FixtureRack.objects.exists())
+
+        site = self.change(self.sender, {'name': 'Datacenter', 'slug': 'datacenter'})
+        call_command('reconcile_site_sync', stdout=StringIO())
+        self.assertEqual(ChangeOutcome.objects.get(change=site).status, ChangeOutcome.Status.APPLIED)
+        self.assertEqual(ChangeOutcome.objects.get(change=rack).status, ChangeOutcome.Status.APPLIED)
+        self.assertEqual(FixtureRack.objects.get().site_id, FixtureSite.objects.get().pk)
 
     def test_sender_retries_until_master_acknowledges_and_sends_only_changes(self):
         master = uuid4()
