@@ -4,6 +4,8 @@ from hashlib import sha256
 from uuid import UUID
 
 from django.apps import apps
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, router, transaction
 from django.db.backends.postgresql.psycopg_any import NumericRange
@@ -58,6 +60,9 @@ MODELS = {
         ('name', 'status', 'description', 'facility_id', 'serial', 'asset_tag', 'form_factor', *RACK_DIMENSIONS),
         {'site': 'dcim.site', 'location': 'dcim.location', 'group': 'dcim.rackgroup', 'role': 'dcim.rackrole',
          'rack_type': 'dcim.racktype', 'tenant': 'tenancy.tenant'},
+    ),
+    'dcim.rackreservation': (
+        ('units', 'status', 'description'), {'rack': 'dcim.rack', 'tenant': 'tenancy.tenant'},
     ),
     'dcim.moduletype': (
         ('model', 'part_number', 'description', 'weight', 'weight_unit', 'airflow', 'cooling_method', 'end_of_life'),
@@ -326,6 +331,8 @@ class MissingDependency(ValidationError):
 
 def scalar(record, field):
     value = getattr(record, field)
+    if field == 'units':
+        return sorted(value)
     if field == 'vid_ranges':
         return [list(get_inclusive_integer_range_bounds(interval)) for interval in value]
     if isinstance(value, Decimal):
@@ -402,6 +409,14 @@ def resolve_reference(identity, label, peer, *, allow_catalog=True):
 
 
 def deserialize_scalar(model, field, value):
+    if field == 'units':
+        if (
+            not isinstance(value, list) or not 1 <= len(value) <= 32768
+            or any(type(unit) is not int or not 0 <= unit <= 32767 for unit in value)
+            or len(set(value)) != len(value)
+        ):
+            raise ValidationError('Invalid rack reservation units.')
+        return sorted(value)
     if field == 'vid_ranges':
         if not isinstance(value, list) or not 1 <= len(value) <= 4094:
             raise ValidationError('Expected VLAN ID ranges.')
@@ -448,6 +463,16 @@ def incoming_values(change, fields, relations, model, peer, *, omit=()):
 
 
 def save_inventory_record(obj):
+    if obj._meta.label_lower == 'dcim.rackreservation':
+        if obj._state.adding:
+            username = getattr(settings, 'SITE_SYNC_RESERVATION_USER', '')
+            user = get_user_model().objects.filter(username=username).first() if username else None
+            if user is None:
+                raise MissingDependency('Configure an existing local user for incoming rack reservations.')
+            obj.user = user
+        # Serialize overlap checks for incoming reservations in the same rack.
+        if obj.rack_id:
+            obj.rack = record_model('dcim.rack').objects.select_for_update(of=('self',)).get(pk=obj.rack_id)
     if obj._meta.label_lower == 'extras.taggeditem':
         target = obj.content_object
         if not target or not hasattr(target, 'tags') or not obj.tag_id:

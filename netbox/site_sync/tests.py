@@ -96,6 +96,13 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([scalar]).status_code, 202)
         self.assertEqual(IncomingChange.objects.get().values, scalar['values'])
 
+    def test_rack_reservation_receipt_accepts_units_and_excludes_user_ids(self):
+        reservation = self.change | {'model': 'dcim.rackreservation', 'values': {'units': [2, 4]}}
+        self.assertEqual(self.send([reservation | {'values': {'units': [2, 2]}}]).status_code, 400)
+        self.assertEqual(self.send([reservation | {'values': {'units': [2], 'user': 12}}]).status_code, 400)
+        self.assertEqual(self.send([reservation]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, reservation['values'])
+
     def test_insecure_and_standalone_requests_are_rejected(self):
         self.assertEqual(self.send([], secure=False).status_code, 400)
         with override_settings(SITE_SYNC_MODE='standalone'):

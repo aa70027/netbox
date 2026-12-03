@@ -271,6 +271,7 @@ TIME_ZONE = 'UTC'
 # SITE_SYNC_SCHEDULE = {'frequency': 'weekly', 'weekday': 0, 'hour': 9, 'minute': 30}
 # SITE_SYNC_SCHEDULE = {'frequency': 'monthly', 'day': 15, 'hour': 9, 'minute': 30}
 # SITE_SYNC_WARNING_INTERVAL = {'amount': 2, 'unit': 'days'}  # hours / days / weeks / months
+# SITE_SYNC_RESERVATION_USER = 'local-reservation-account'
 # SITE_SYNC_CUSTOM_FIELDS = {'dcim.device': ('operational_reference',)}
 # SITE_SYNC_TRANSPORT = 'server'  # server / browser / both
 # SITE_SYNC_RELAY_ORIGINS = ('https://slave.example.org',)  # Master: allowed operator browser origins.

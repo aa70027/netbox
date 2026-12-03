@@ -68,11 +68,11 @@ def parse_changes(body):
             elif field in relations or field in extra:
                 if value is not None:
                     UUID(value)
-            elif field == 'vid_ranges':
+            elif field in ('units', 'vid_ranges'):
                 try:
                     deserialize_scalar(None, field, value)
                 except ValidationError as exc:
-                    raise ValueError('Invalid VLAN ID ranges.') from exc
+                    raise ValueError('Invalid synchronized inventory list.') from exc
             elif value is not None and type(value) not in (bool, int, str):
                 raise ValueError('Invalid scalar value.')
 
