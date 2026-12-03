@@ -154,6 +154,9 @@ MODELS = {
         ('ssid', 'status', 'description', 'distance', 'distance_unit'),
         {'interface_a': 'dcim.interface', 'interface_b': 'dcim.interface', 'tenant': 'tenancy.tenant'},
     ),
+    'dcim.interface_wireless_lans': (
+        (), {'interface': 'dcim.interface', 'wirelesslan': 'wireless.wirelesslan'},
+    ),
 }
 
 CABLE_ENDS = ('a_terminations', 'b_terminations')

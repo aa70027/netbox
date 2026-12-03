@@ -10,8 +10,8 @@ from django.utils import timezone
 
 from core.site_sync import SyncDirection, SyncEnvelope
 
-from .models import ChangeOutcome, IncomingChange, OutgoingState, Peer, Receipt
-from .pull import accept_pull, canonical, digest, headers_for, pull
+from .models import ChangeOutcome, IncomingChange, OutgoingState, Peer, Receipt, SyncedRecord
+from .pull import accept_pull, canonical, digest, headers_for, pull, pull_request, verify_pull_response
 from .reconcile import apply_change, resolve_conflict, review_digest
 from .views import inbox
 
@@ -175,6 +175,39 @@ class ReconciliationTest(TransactionTestCase):
             self.assertEqual(bool(changes), expected)
             if expected:
                 self.assertEqual(changes[0]['values']['description'], 'Changed in Master')
+
+    def test_pull_continues_same_page_when_byte_limit_splits_response(self):
+        master, token = uuid4(), 'test-pull-key'
+        self.sender.two_way = self.sender.share_inventory = True
+        self.sender.save()
+        expected = set()
+        for number in range(3):
+            site = FixtureSite.objects.create(name=f'Site {number}', slug=f'site-{number}', description='آ' * 100)
+            identity = uuid4()
+            expected.add(str(identity))
+            SyncedRecord.objects.create(
+                identity=identity, owner=self.other, model='dcim.site', local_id=site.pk, revision=uuid4(), snapshot={},
+            )
+        received = []
+        offset = 0
+        with override_settings(
+            SITE_SYNC_IDENTITY=master, SITE_SYNC_PEER_KEYS={str(self.sender.pk): token},
+        ), patch('site_sync.pull.record_model', return_value=FixtureSite), patch('site_sync.pull.MAX_BATCH_BYTES', 1500):
+            for _ in range(3):
+                message, body, headers = pull_request(self.sender.pk, master, token, {}, offset=offset)
+                response = pull(RequestFactory().post(
+                    '/api/site-sync/pull/', body, content_type='application/json', secure=True, headers=headers,
+                ))
+                self.assertEqual(response.status_code, 200)
+                self.assertLessEqual(len(response.content), 1500)
+                data = json.loads(response.content)
+                verify_pull_response(self.sender.pk, master, token, message, data, response.headers)
+                received.extend(change['identity'] for change in data['changes'])
+                offset = data['next_offset']
+                if offset is None:
+                    break
+        self.assertIsNone(offset)
+        self.assertCountEqual(received, expected)
 
     def test_pull_preserves_unsent_local_change(self):
         source, master, version = uuid4(), uuid4(), uuid4()

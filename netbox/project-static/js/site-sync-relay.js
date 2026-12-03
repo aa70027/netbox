@@ -9,9 +9,11 @@
   });
 
   async function pull() {
-    for (let page = 0; ; page++) {
+    let page = 0;
+    let offset = 0;
+    while (true) {
       const request = await fetch(relay.dataset.siteSyncPull, {
-        method: 'POST', headers: localHeaders(), credentials: 'same-origin', body: JSON.stringify({ page }),
+        method: 'POST', headers: localHeaders(), credentials: 'same-origin', body: JSON.stringify({ page, offset }),
       });
       if (!request.ok || request.status === 204) return;
       const { message_id, urls, body, headers, local_more } = await request.json();
@@ -34,7 +36,14 @@
             body: JSON.stringify({ message_id, body: await response.text(), headers: proof }),
           });
           if (result.ok) {
-            if (!(await result.json()).shared_more && !local_more) return;
+            const { shared_more, next_offset } = await result.json();
+            if (Number.isInteger(next_offset) && next_offset > offset) {
+              offset = next_offset;
+            } else {
+              if (!shared_more && !local_more) return;
+              page++;
+              offset = 0;
+            }
             accepted = true;
             break;
           }

@@ -10,7 +10,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Case, IntegerField, Value, When
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
@@ -77,6 +77,9 @@ def receive_pull(request):
         page = payload.get('page', 0)
         if type(page) is not int or not 0 <= page <= 100_000:
             raise ValueError('Invalid page.')
+        offset = payload.get('offset', 0)
+        if type(offset) is not int or not 0 <= offset < 2 * MAX_CHANGES:
+            raise ValueError('Invalid page offset.')
         versions = payload['revisions']
         if not isinstance(versions, dict) or len(versions) > MAX_CHANGES:
             raise ValueError('Invalid version list.')
@@ -88,6 +91,9 @@ def receive_pull(request):
 
     changes = []
     shared_more = False
+    next_offset = None
+    response_budget = MAX_BATCH_BYTES - 128
+    remaining = response_budget
     with transaction.atomic():
         peer = Peer.objects.select_for_update().filter(identity=envelope.sender, enabled=True, two_way=True).first()
         if peer is not None:
@@ -103,7 +109,7 @@ def receive_pull(request):
                 ])
                 shared_more = len(shared) > MAX_CHANGES
             selected = [*owned.values_list('pk', flat=True), *(row.pk for row in shared[:MAX_CHANGES])]
-            for identity in selected:
+            for position, identity in enumerate(selected[offset:], start=offset):
                 mapping = SyncedRecord.objects.select_for_update().get(pk=identity)
                 if mapping.model not in MODELS:
                     continue
@@ -136,17 +142,22 @@ def receive_pull(request):
                     'revision': str(mapping.revision), 'values': current, 'deleted': obj is None, 'shared': foreign,
                     'editable': peer.can_edit_other_sites if foreign else True, 'generation': mapping.generation,
                 }
-                if len(canonical({'changes': [*changes, change]})) > MAX_BATCH_BYTES:
+                change_size = len(canonical(change)) + 1
+                if change_size > response_budget:
+                    return fail('record_too_large', 413, envelope.sender)
+                if change_size > remaining:
+                    next_offset = position
                     break
+                remaining -= change_size
                 changes.append(change)
-    result = {'changes': changes, 'shared_more': shared_more}
+    result = {'changes': changes, 'shared_more': shared_more, 'next_offset': next_offset}
+    response_body = canonical(result)
     signed = SyncEnvelope.sign(
         token.encode(), master, envelope.sender, envelope.message_id, SyncDirection.PULL,
-        int(timezone.now().timestamp()), canonical(result),
+        int(timezone.now().timestamp()), response_body,
     )
     headers = headers_for(signed)
-    headers.pop('Content-Type')
-    return JsonResponse(result, headers=headers)
+    return HttpResponse(response_body, headers=headers)
 
 
 def local_records(source, identities, master=None):
@@ -281,8 +292,8 @@ def accept_pull(source, master, data, local):
     return applied
 
 
-def pull_request(source, master, token, revisions, page=0):
-    body = canonical({'revisions': revisions, 'page': page})
+def pull_request(source, master, token, revisions, page=0, offset=0):
+    body = canonical({'revisions': revisions, 'page': page, 'offset': offset})
     message = SyncEnvelope.sign(
         token.encode(), source, master, uuid4(), SyncDirection.PULL, int(timezone.now().timestamp()), body,
     )
@@ -301,17 +312,24 @@ def verify_pull_response(source, master, token, message_id, data, headers):
         token.encode(), master, source, SyncDirection.PULL, canonical(data), timezone.now(), timedelta(minutes=5),
     )
 
+def owned_identities(master, acknowledged):
+    shared = {
+        str(identity) for identity in ReplicaRecord.objects.filter(master=master).values_list('identity', flat=True)
+    }
+    return sorted(acknowledged.keys() - shared)
+
+
 def fetch_updates(source, master, token, inbox_urls):
     state = OutgoingState.objects.get(recipient=master)
     identities = state.acknowledged
     local = local_records(source, identities, master)
-    ids = list(local)
+    ids = owned_identities(master, identities)
     applied = 0
-    page = 0
+    page = offset = 0
     while True:
         start = page * MAX_CHANGES
         versions = {key: identities[key]['revision'] for key in ids[start:start + MAX_CHANGES]}
-        message_id, body, headers = pull_request(source, master, token, versions, page)
+        message_id, body, headers = pull_request(source, master, token, versions, page, offset)
         data = None
         for inbox_url in inbox_urls:
             url = pull_url(inbox_url)
@@ -326,7 +344,14 @@ def fetch_updates(source, master, token, inbox_urls):
                 break
             except (KeyError, TypeError, ValueError, requests.RequestException):
                 continue
-        if data is None or (not data.get('shared_more') and start + MAX_CHANGES >= len(ids)):
+        if data is None:
+            break
+        next_offset = data.get('next_offset')
+        if type(next_offset) is int and offset < next_offset < 2 * MAX_CHANGES:
+            offset = next_offset
+            continue
+        if not data.get('shared_more') and start + MAX_CHANGES >= len(ids):
             break
         page += 1
+        offset = 0
     return applied
