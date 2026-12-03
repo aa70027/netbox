@@ -11,10 +11,15 @@ from django.http import Http404, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_safe
 
-from .models import ChangeOutcome, IncomingChange, Peer, Receipt, ReceiveError
+from .config import slave_configuration
+from .credentials import encrypt, master_key, peer_key
+from .models import ChangeOutcome, IncomingChange, OutgoingState, Peer, Receipt, ReceiveError, SlaveSettings
 from .reconcile import ConflictResolutionError, resolve_conflict, review_digest
+from .templatetags.site_sync_status import site_sync_status
+from .transport import is_master_url
 
 
 def check_master(request):
@@ -98,6 +103,8 @@ def report(request):
 
 
 class PeerForm(forms.ModelForm):
+    token = forms.CharField(label=_('Authentication token'), min_length=24, max_length=256, required=False,
+                            widget=forms.PasswordInput)
     class Meta:
         model = Peer
         fields = ('identity', 'name', 'description', 'enabled', 'two_way', 'can_edit_other_sites')
@@ -126,11 +133,14 @@ def edit_peer(request, identity=None):
     peer = get_object_or_404(Peer, identity=identity) if identity else None
     form = PeerForm(request.POST if request.method == 'POST' else None, instance=peer)
     if request.method == 'POST' and form.is_valid():
-        form.save()
+        row = form.save(commit=False)
+        if token := form.cleaned_data['token']:
+            row.encrypted_key = encrypt(token)
+        row.save()
         messages.success(request, _('Synchronization site saved.'))
         return redirect(reverse('site-sync-report') + '?tab=peers')
     return render(request, 'site_sync/peer.html', {
-        'form': form, 'has_key': peer is not None and bool(settings.SITE_SYNC_PEER_KEYS.get(str(peer.identity))),
+        'form': form, 'has_key': peer is not None and bool(peer_key(peer.identity)),
     })
 
 
@@ -159,3 +169,93 @@ def conflict(request, revision):
         'current': json.dumps(outcome.current_values, ensure_ascii=False, indent=2),
         'incoming': json.dumps(change.values, ensure_ascii=False, indent=2),
     })
+
+
+class SlaveSettingsForm(forms.ModelForm):
+    token = forms.CharField(label=_('Authentication token'), min_length=24, max_length=256, required=False,
+                            widget=forms.PasswordInput)
+    master_urls = forms.CharField(label=_('Master HTTPS inbox URLs'), widget=forms.Textarea(attrs={'rows': 3}))
+    hour = forms.IntegerField(label=_('Hour'), min_value=0, max_value=23)
+    minute = forms.IntegerField(label=_('Minute'), min_value=0, max_value=59)
+    weekday = forms.TypedChoiceField(
+        label=_('Day of week'), coerce=int,
+        choices=enumerate((_('Monday'), _('Tuesday'), _('Wednesday'), _('Thursday'), _('Friday'),
+                           _('Saturday'), _('Sunday'))),
+    )
+    day = forms.IntegerField(label=_('Day of month'), min_value=1, max_value=31)
+    warning_amount = forms.IntegerField(label=_('Warning interval'), min_value=1, max_value=10_000)
+
+    class Meta:
+        model = SlaveSettings
+        fields = (
+            'identity', 'master_identity', 'master_urls', 'transport', 'frequency', 'hour', 'minute',
+            'weekday', 'day', 'warning_amount', 'warning_unit', 'enable_pull',
+        )
+        labels = {
+            'identity': _('Slave identifier'), 'master_identity': _('Master identifier'),
+            'transport': _('Connection route'), 'frequency': _('Send frequency'),
+            'warning_unit': _('Warning interval unit'), 'enable_pull': _('Receive changes from Master'),
+        }
+
+    def __init__(self, *args, identity_locked=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.initial['master_urls'] = '\n'.join(self.initial.get('master_urls', self.instance.master_urls))
+        self.fields['identity'].disabled = identity_locked
+        self.fields['transport'].choices = (('server', _('Server')), ('browser', _('Browser')), ('both', _('Both')))
+        self.fields['frequency'].choices = (
+            ('continuous', _('Continuous')), ('weekly', _('Weekly')), ('monthly', _('Monthly')),
+        )
+        self.fields['warning_unit'].choices = (
+            ('hours', _('Hours')), ('days', _('Days')), ('weeks', _('Weeks')), ('months', _('Months')),
+        )
+
+    def clean_master_urls(self):
+        urls = list(dict.fromkeys(line.strip() for line in self.cleaned_data['master_urls'].splitlines() if line.strip()))
+        if not urls or len(urls) > 16 or any(not is_master_url(url) for url in urls):
+            raise forms.ValidationError(_('Enter between 1 and 16 HTTPS inbox URLs, one per line.'))
+        return urls
+
+    def clean(self):
+        data = super().clean()
+        if data.get('identity') and data.get('identity') == data.get('master_identity'):
+            self.add_error('master_identity', _('Master and Slave identities must be different.'))
+        return data
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def configure_slave(request):
+    if settings.SITE_SYNC_MODE != 'slave':
+        raise Http404
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    instance = SlaveSettings.objects.filter(pk=1).first()
+    config = slave_configuration()
+    initial = {} if instance else {
+        'identity': config.identity, 'master_identity': config.master_identity, 'master_urls': config.urls,
+        'transport': config.transport, 'enable_pull': config.enable_pull, **config.schedule,
+        'warning_amount': config.warning_interval['amount'], 'warning_unit': config.warning_interval['unit'],
+    }
+    form = SlaveSettingsForm(
+        request.POST if request.method == 'POST' else None,
+        instance=instance, initial=initial, identity_locked=bool(instance) or bool(config.identity and OutgoingState.objects.exists()),
+    )
+    if request.method == 'POST' and form.is_valid():
+        row = form.save(commit=False)
+        row.pk = 1
+        if token := form.cleaned_data['token']:
+            row.encrypted_key = encrypt(token)
+        row.save()
+        messages.success(request, _('Slave settings saved.'))
+        return redirect('site-sync-slave-settings')
+    return render(request, 'site_sync/slave.html', {
+        'form': form, 'has_key': bool(master_key()),
+    })
+
+
+@require_safe
+@never_cache
+def status_fragment(request):
+    if settings.SITE_SYNC_MODE != 'slave':
+        raise Http404
+    return render(request, 'site_sync/status.html', site_sync_status())

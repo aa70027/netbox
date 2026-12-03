@@ -3,6 +3,7 @@ import importlib
 import importlib.util
 import os
 import platform
+import re
 import sys
 import warnings
 
@@ -103,6 +104,8 @@ CENSUS_REPORTING_ENABLED = getattr(configuration, 'CENSUS_REPORTING_ENABLED', Tr
 CORS_ORIGIN_ALLOW_ALL = getattr(configuration, 'CORS_ORIGIN_ALLOW_ALL', False)
 CORS_ORIGIN_REGEX_WHITELIST = getattr(configuration, 'CORS_ORIGIN_REGEX_WHITELIST', [])
 CORS_ORIGIN_WHITELIST = getattr(configuration, 'CORS_ORIGIN_WHITELIST', [])
+# The signed synchronization endpoints use their own exact Origin allowlist.
+CORS_URLS_REGEX = rf'^/(?!{re.escape(BASE_PATH)}api/site-sync/(?:inbox|pull)/?$).*$'
 CSRF_COOKIE_NAME = getattr(configuration, 'CSRF_COOKIE_NAME', 'csrftoken')
 CSRF_COOKIE_PATH = f'/{BASE_PATH.rstrip("/")}'
 CSRF_COOKIE_HTTPONLY = True
@@ -231,6 +234,11 @@ SITE_SYNC_PEER_KEYS = getattr(configuration, 'SITE_SYNC_PEER_KEYS', {})
 SITE_SYNC_MASTER_IDENTITY = getattr(configuration, 'SITE_SYNC_MASTER_IDENTITY', None)
 SITE_SYNC_MASTER_KEY = getattr(configuration, 'SITE_SYNC_MASTER_KEY', '')
 SITE_SYNC_MASTER_URLS = getattr(configuration, 'SITE_SYNC_MASTER_URLS', ())
+SITE_SYNC_TRANSPORT = getattr(configuration, 'SITE_SYNC_TRANSPORT', 'server')
+SITE_SYNC_ENABLE_PULL = getattr(configuration, 'SITE_SYNC_ENABLE_PULL', False)
+SITE_SYNC_RELAY_ORIGINS = getattr(configuration, 'SITE_SYNC_RELAY_ORIGINS', ())
+if SITE_SYNC_TRANSPORT not in ('server', 'browser', 'both'):
+    raise ImproperlyConfigured('SITE_SYNC_TRANSPORT must be server, browser or both.')
 SITE_SYNC_SCHEDULE = {
     'frequency': 'continuous', 'hour': 0, 'minute': 0, 'weekday': 0, 'day': 1,
     **getattr(configuration, 'SITE_SYNC_SCHEDULE', {}),

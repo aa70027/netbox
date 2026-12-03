@@ -8,6 +8,7 @@ class Peer(models.Model):
     identity = models.UUIDField(primary_key=True)
     name = models.CharField(max_length=100)
     description = models.TextField(blank=True)
+    encrypted_key = models.TextField(blank=True, editable=False)
     enabled = models.BooleanField(default=True)
     two_way = models.BooleanField(default=False)
     can_edit_other_sites = models.BooleanField(default=False)
@@ -94,3 +95,27 @@ class OutgoingState(models.Model):
     error = models.CharField(max_length=32, blank=True)
     cycle_sent = models.PositiveIntegerField(default=0)
     remaining = models.PositiveIntegerField(default=0)
+
+
+class SlaveSettings(models.Model):
+    """Non-secret settings for the local Slave, edited by an administrator."""
+
+    identity = models.UUIDField()
+    master_identity = models.UUIDField()
+    master_urls = models.JSONField(default=list)
+    transport = models.CharField(max_length=8, choices=(
+        ('server', 'Server'), ('browser', 'Browser'), ('both', 'Both'),
+    ))
+    frequency = models.CharField(max_length=10, choices=(
+        ('continuous', 'Continuous'), ('weekly', 'Weekly'), ('monthly', 'Monthly'),
+    ))
+    hour = models.PositiveSmallIntegerField(default=0)
+    minute = models.PositiveSmallIntegerField(default=0)
+    weekday = models.PositiveSmallIntegerField(default=0)
+    day = models.PositiveSmallIntegerField(default=1)
+    warning_amount = models.PositiveIntegerField(default=2)
+    warning_unit = models.CharField(max_length=6, choices=(
+        ('hours', 'Hours'), ('days', 'Days'), ('weeks', 'Weeks'), ('months', 'Months'),
+    ))
+    enable_pull = models.BooleanField(default=False)
+    encrypted_key = models.TextField(blank=True, editable=False)

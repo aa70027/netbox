@@ -65,6 +65,7 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([], sender=uuid4()).status_code, 403)
         self.assertEqual(self.send([], secret='wrong-secret').status_code, 403)
         self.assertEqual(self.send([self.change | {'model': 'users.token'}]).status_code, 400)
+        self.assertEqual(self.send([self.change | {'values': {'token': 'not-operational'}}]).status_code, 400)
         self.assertEqual(
             set(ReceiveError.objects.values_list('code', flat=True)),
             {'unknown_peer', 'invalid_authentication', 'invalid_payload'},

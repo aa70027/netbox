@@ -10,6 +10,8 @@ from netbox.graphql.schema import schema
 from netbox.graphql.views import NetBoxGraphQLView
 from netbox.plugins.urls import plugin_api_patterns, plugin_patterns
 from netbox.views import HomeView, MediaView, SearchView, StaticMediaFailureView, htmx
+from site_sync import relay as site_sync_relay
+from site_sync.pull import pull as site_sync_pull
 from site_sync import web as site_sync_web
 from site_sync.views import inbox as site_sync_inbox
 
@@ -38,6 +40,12 @@ _patterns = [
     path('wireless/', include('wireless.urls')),
 
     path('site-sync/', site_sync_web.report, name='site-sync-report'),
+    path('site-sync/status/', site_sync_web.status_fragment, name='site-sync-status'),
+    path('site-sync/slave/', site_sync_web.configure_slave, name='site-sync-slave-settings'),
+    path('site-sync/relay/prepare/', site_sync_relay.prepare_relay, name='site-sync-relay-prepare'),
+    path('site-sync/relay/complete/', site_sync_relay.complete_relay, name='site-sync-relay-complete'),
+    path('site-sync/relay/pull/', site_sync_relay.prepare_pull_relay, name='site-sync-relay-pull'),
+    path('site-sync/relay/pull-complete/', site_sync_relay.complete_pull_relay, name='site-sync-relay-pull-complete'),
     path('site-sync/peers/add/', site_sync_web.edit_peer, name='site-sync-peer-add'),
     path('site-sync/peers/<uuid:identity>/', site_sync_web.edit_peer, name='site-sync-peer-edit'),
     path('site-sync/conflicts/<uuid:revision>/', site_sync_web.conflict, name='site-sync-conflict'),
@@ -61,6 +69,7 @@ _patterns = [
     path('api/vpn/', include('vpn.api.urls')),
     path('api/wireless/', include('wireless.api.urls')),
     path('api/site-sync/inbox/', site_sync_inbox, name='site-sync-inbox'),
+    path('api/site-sync/pull/', site_sync_pull, name='site-sync-pull'),
     path('api/status/', StatusView.as_view(), name='api-status'),
     path('api/authentication-check/', AuthenticationCheckView.as_view(), name='api-authentication-check'),
 

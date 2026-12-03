@@ -1,3 +1,4 @@
+import json
 from io import StringIO
 from unittest.mock import patch
 from uuid import uuid4
@@ -5,8 +6,12 @@ from uuid import uuid4
 from django.core.management import call_command
 from django.db import connection, models
 from django.test import RequestFactory, TransactionTestCase, override_settings
+from django.utils import timezone
+
+from core.site_sync import SyncDirection, SyncEnvelope
 
 from .models import ChangeOutcome, IncomingChange, OutgoingState, Peer, Receipt
+from .pull import accept_pull, canonical, digest, headers_for, pull
 from .reconcile import apply_change, resolve_conflict, review_digest
 from .views import inbox
 
@@ -137,6 +142,60 @@ class ReconciliationTest(TransactionTestCase):
         self.assertEqual(ChangeOutcome.objects.get(change=rack).status, ChangeOutcome.Status.APPLIED)
         self.assertEqual(FixtureRack.objects.get().site_id, FixtureSite.objects.get().pk)
 
+    def test_signed_pull_returns_owner_changes_for_enabled_two_way_peer_only(self):
+        master, token = uuid4(), 'test-pull-key'
+        self.sender.two_way = True
+        self.sender.save()
+        incoming = self.change(self.sender, {'name': 'Site', 'slug': 'site'})
+        apply_change(incoming)
+        FixtureSite.objects.update(description='Changed in Master')
+        body = canonical({'revisions': {str(incoming.record_id): str(incoming.revision)}})
+        factory = RequestFactory()
+        for peer, expected in ((self.other, False), (self.sender, True)):
+            envelope = SyncEnvelope.sign(
+                token.encode(), peer.pk, master, uuid4(), SyncDirection.PULL,
+                int(timezone.now().timestamp()), body,
+            )
+            request = factory.post('/api/site-sync/pull/', body, content_type='application/json',
+                                   secure=True, headers=headers_for(envelope))
+            with override_settings(
+                SITE_SYNC_IDENTITY=master, SITE_SYNC_PEER_KEYS={str(peer.pk): token},
+            ), patch('site_sync.pull.record_model', return_value=FixtureSite):
+                response = pull(request)
+            self.assertEqual(response.status_code, 200)
+            changes = json.loads(response.content)['changes']
+            self.assertEqual(bool(changes), expected)
+            if expected:
+                self.assertEqual(changes[0]['values']['description'], 'Changed in Master')
+
+    def test_pull_preserves_unsent_local_change(self):
+        source, master, version = uuid4(), uuid4(), uuid4()
+        fields = ('name', 'slug', 'status', 'description', 'facility', 'physical_address', 'shipping_address')
+        record = FixtureSite.objects.create(name='Office', slug='office')
+        baseline = {field: getattr(record, field) for field in fields}
+        identity = str(uuid4())
+        state = OutgoingState.objects.create(
+            recipient=master, acknowledged={identity: {'revision': str(version), 'digest': digest(baseline)}},
+        )
+        update = {'changes': [{
+            'identity': identity, 'model': 'dcim.site', 'base_revision': str(version), 'revision': str(uuid4()),
+            'values': baseline | {'description': 'Master edit'},
+        }]}
+        known = {identity: ('dcim.site', record.pk)}
+        with patch('site_sync.pull.record_model', return_value=FixtureSite):
+            record.description = 'Unsent Slave edit'
+            record.save()
+            self.assertEqual(accept_pull(source, master, update, known), 0)
+            record.refresh_from_db()
+            self.assertEqual(record.description, 'Unsent Slave edit')
+            record.description = ''
+            record.save()
+            self.assertEqual(accept_pull(source, master, update, known), 1)
+        record.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual(record.description, 'Master edit')
+        self.assertEqual(state.acknowledged[identity]['revision'], update['changes'][0]['revision'])
+
     def test_sender_retries_until_master_acknowledges_and_sends_only_changes(self):
         master = uuid4()
         secret = 'test-only-signing-secret'
@@ -164,10 +223,10 @@ class ReconciliationTest(TransactionTestCase):
             SITE_SYNC_MODE='slave', SITE_SYNC_IDENTITY=self.sender.pk, SITE_SYNC_MASTER_IDENTITY=master,
             SITE_SYNC_MASTER_KEY=secret, SITE_SYNC_MASTER_URLS=('https://master.example/api/site-sync/inbox/',),
         ), patch(
-            'site_sync.management.commands.send_site_sync.MODELS',
+            'site_sync.transport.MODELS',
             {'dcim.site': (('name', 'slug'), {})},
         ), patch(
-            'site_sync.management.commands.send_site_sync.record_model', return_value=FixtureSite,
+            'site_sync.transport.record_model', return_value=FixtureSite,
         ), patch('site_sync.management.commands.send_site_sync.requests.post') as post:
             from django.core.management.base import CommandError
             from requests.exceptions import Timeout

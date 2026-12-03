@@ -1,0 +1,18 @@
+{% extends 'base/layout.html' %}
+{% load i18n %}
+{% block title %}{% translate "Slave synchronization settings" %}{% endblock %}
+{% block page %}
+<div class="container-xl">
+  <h1>{% translate "Slave synchronization settings" %}</h1>
+  {% if has_key %}
+    <p>{% translate "A signing key is configured on this server." %}</p>
+  {% else %}
+    <p>{% translate "Enter the authentication token before sending batches." %}</p>
+  {% endif %}
+  <form method="post" hx-disable="true">
+    {% csrf_token %}
+    {{ form.as_div }}
+    <button type="submit" class="btn btn-primary">{% translate "Save" %}</button>
+  </form>
+</div>
+{% endblock %}

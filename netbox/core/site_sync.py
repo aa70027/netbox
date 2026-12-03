@@ -79,3 +79,8 @@ def evaluate_revision(
     if current == incoming_base:
         return RevisionDecision.APPLY
     return RevisionDecision.CONFLICT
+
+
+def receipt_signature(key: bytes, master: UUID, slave: UUID, message: UUID, digest: str, count: int) -> str:
+    payload = f'sima-negar-site-sync/receipt/v1\n{master}\n{slave}\n{message}\n{digest}\n{count}'
+    return hmac.digest(key, payload.encode('ascii'), 'sha256').hex()

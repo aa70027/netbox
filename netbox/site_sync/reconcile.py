@@ -47,9 +47,49 @@ MODELS = {
         {'device': 'dcim.device'},
     ),
     'dcim.cable': (('type', 'status', 'label', 'color', 'length', 'length_unit'), {}),
+    'tenancy.tenantgroup': (
+        ('name', 'slug', 'description'), {'parent': 'tenancy.tenantgroup'},
+    ),
+    'tenancy.tenant': (('name', 'slug', 'description'), {'group': 'tenancy.tenantgroup'}),
+    'virtualization.clustertype': (('name', 'slug', 'description'), {}),
+    'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
+    'virtualization.cluster': (
+        ('name', 'status', 'description'),
+        {
+            'type': 'virtualization.clustertype', 'group': 'virtualization.clustergroup', 'tenant': 'tenancy.tenant',
+        },
+    ),
+    'virtualization.virtualmachine': (
+        ('name', 'status', 'description', 'serial', 'vcpus', 'memory', 'disk', 'start_on_boot'),
+        {
+            'site': 'dcim.site', 'cluster': 'virtualization.cluster', 'device': 'dcim.device',
+            'platform': 'dcim.platform', 'role': 'dcim.devicerole', 'tenant': 'tenancy.tenant',
+        },
+    ),
+    'virtualization.vminterface': (
+        ('name', 'description', 'enabled', 'mtu'), {'virtual_machine': 'virtualization.virtualmachine'},
+    ),
+    'ipam.role': (('name', 'slug', 'description', 'weight'), {}),
+    'ipam.vrf': (('name', 'rd', 'description', 'enforce_unique'), {}),
+    'ipam.vlan': (
+        ('vid', 'name', 'status', 'description'), {'site': 'dcim.site', 'role': 'ipam.role'},
+    ),
+    'ipam.prefix': (
+        ('prefix', 'status', 'description', 'is_pool', 'mark_utilized'),
+        {'vrf': 'ipam.vrf', 'vlan': 'ipam.vlan', 'role': 'ipam.role'},
+    ),
+    'ipam.iprange': (
+        ('start_address', 'end_address', 'status', 'description', 'mark_populated', 'mark_utilized'),
+        {'vrf': 'ipam.vrf', 'role': 'ipam.role'},
+    ),
+    'ipam.ipaddress': (
+        ('address', 'status', 'role', 'dns_name', 'description'),
+        {'vrf': 'ipam.vrf', 'nat_inside': 'ipam.ipaddress'},
+    ),
 }
 
 CABLE_ENDS = ('a_terminations', 'b_terminations')
+INTERFACE_MODELS = ('dcim.interface', 'virtualization.vminterface')
 
 
 class MissingDependency(ValidationError):
@@ -60,6 +100,8 @@ def scalar(record, field):
     value = getattr(record, field)
     if isinstance(value, Decimal):
         return format(value.normalize(), 'f')
+    if value is not None and type(value) not in (bool, int, str):
+        return str(value)
     return value
 
 
@@ -85,6 +127,9 @@ def snapshot(record, fields, relations):
                 source_reference(item._meta.label_lower, item.pk)
                 for item in getattr(record, end)
             ]
+    if record._meta.label_lower == 'ipam.ipaddress':
+        related = record.assigned_object
+        values['interface'] = source_reference(related._meta.label_lower, related.pk) if related else None
     return values
 
 
@@ -95,12 +140,13 @@ def resolve_reference(identity, label, peer):
         identity = UUID(identity)
     except ValueError as exc:
         raise ValidationError('Invalid network-wide record ID.') from exc
-    target = SyncedRecord.objects.filter(identity=identity, model=label).first()
+    labels = (label,) if isinstance(label, str) else label
+    target = SyncedRecord.objects.filter(identity=identity, model__in=labels).first()
     if not target:
         raise MissingDependency('Unresolved relationship.')
     if target.owner_id != peer.pk and not (peer.two_way and peer.can_edit_other_sites):
         raise ValidationError('Relationship outside site scope.')
-    record = record_model(target.model).objects.select_for_update().filter(pk=target.local_id).first()
+    record = record_model(target.model).objects.select_for_update(of=('self',)).filter(pk=target.local_id).first()
     if not record:
         raise MissingDependency('Referenced record no longer exists.')
     return record
@@ -108,7 +154,8 @@ def resolve_reference(identity, label, peer):
 
 def incoming_values(change, fields, relations, model, peer):
     endpoints = CABLE_ENDS if change.model == 'dcim.cable' else ()
-    if not set(change.values) <= set(fields) | relations.keys() | set(endpoints):
+    generic = {'interface': ('assigned_object', INTERFACE_MODELS)} if change.model == 'ipam.ipaddress' else {}
+    if not set(change.values) <= set(fields) | relations.keys() | set(endpoints) | generic.keys():
         raise ValidationError('Unsupported fields.')
     values = {}
     for field, value in change.values.items():
@@ -116,6 +163,9 @@ def incoming_values(change, fields, relations, model, peer):
             if not isinstance(value, list) or not 1 <= len(value) <= 64:
                 raise ValidationError('Expected a bounded list of interface IDs.')
             values[field] = [resolve_reference(identity, 'dcim.interface', peer) for identity in value]
+        elif field in generic:
+            attr, label = generic[field]
+            values[attr] = resolve_reference(value, label, peer) if value else None
         elif field in relations:
             if value is None and model._meta.get_field(field).null:
                 values[f'{field}_id'] = None
@@ -157,7 +207,7 @@ def apply_change(change, *, resolve=False):
             return ChangeOutcome.objects.update_or_create(
                 change=change, defaults={'status': Status.REJECTED, 'reason': 'record_scope'},
             )[0]
-        obj = model.objects.select_for_update().filter(pk=mapping.local_id).first()
+        obj = model.objects.select_for_update(of=('self',)).filter(pk=mapping.local_id).first()
         current_values = snapshot(obj, fields, relations) if obj else {}
     current = mapping.revision if mapping else None
     decision = evaluate_revision(current, change.base_revision, change.revision)
@@ -231,7 +281,7 @@ def resolve_conflict(revision, choice, review=None):
     current_revision = mapping.revision if mapping else None
     current_values = {}
     if mapping:
-        obj = record_model(mapping.model).objects.select_for_update().filter(pk=mapping.local_id).first()
+        obj = record_model(mapping.model).objects.select_for_update(of=('self',)).filter(pk=mapping.local_id).first()
         if obj:
             current_values = snapshot(obj, *MODELS[change.model])
     if current_revision != outcome.current_revision or current_values != outcome.current_values:

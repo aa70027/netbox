@@ -20812,3 +20812,69 @@ msgid "%(count)s missed synchronization period"
 msgid_plural "%(count)s missed synchronization periods"
 msgstr[0] "%(count)s دورهٔ ازدست‌رفتهٔ همگام‌سازی"
 msgstr[1] "%(count)s دورهٔ ازدست‌رفتهٔ همگام‌سازی"
+
+msgid "Authentication token"
+msgstr "توکن احراز هویت"
+
+msgid "Master HTTPS inbox URLs"
+msgstr "نشانی‌های HTTPS صندوق ورودی Master"
+
+msgid "Day of week"
+msgstr "روز هفته"
+
+msgid "Day of month"
+msgstr "روز ماه"
+
+msgid "Warning interval"
+msgstr "بازهٔ هشدار"
+
+msgid "Warning interval unit"
+msgstr "واحد بازهٔ هشدار"
+
+msgid "Slave identifier"
+msgstr "شناسهٔ Slave"
+
+msgid "Master identifier"
+msgstr "شناسهٔ Master"
+
+msgid "Connection route"
+msgstr "مسیر ارتباط"
+
+msgid "Send frequency"
+msgstr "زمان‌بندی ارسال"
+
+msgid "Receive changes from Master"
+msgstr "دریافت تغییرات از Master"
+
+msgid "Enter between 1 and 16 HTTPS inbox URLs, one per line."
+msgstr "بین ۱ تا ۱۶ نشانی HTTPS وارد کنید، هر نشانی در یک خط."
+
+msgid "Master and Slave identities must be different."
+msgstr "شناسه‌های Master و Slave باید متفاوت باشند."
+
+msgid "Slave settings saved."
+msgstr "تنظیمات Slave ذخیره شد."
+
+msgid "Slave synchronization settings"
+msgstr "تنظیمات همگام‌سازی Slave"
+
+msgid "A signing key is configured on this server."
+msgstr "کلید امضا روی این سرور تنظیم شده است."
+
+msgid "Enter the authentication token before sending batches."
+msgstr "پیش از ارسال بسته‌ها توکن احراز هویت را وارد کنید."
+
+msgid "Browser"
+msgstr "مرورگر"
+
+msgid "Continuous"
+msgstr "پیوسته"
+
+msgid "Monthly"
+msgstr "ماهانه"
+
+msgid "Weeks"
+msgstr "هفته"
+
+msgid "Months"
+msgstr "ماه"

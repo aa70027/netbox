@@ -2,6 +2,7 @@
 {% load static %}
 {% load helpers %}
 {% load i18n %}
+{% load site_sync_status %}
 {% load django_htmx %}
 {% load plugins %}
 {% get_current_language as current_language %}
@@ -74,7 +75,12 @@
     {% plugin_head %}
 
   </head>
-  <body>
+  {% site_sync_browser_enabled request.user as site_sync_browser_enabled %}
+  <body{% if site_sync_browser_enabled %}
+    data-site-sync-prepare="{% url 'site-sync-relay-prepare' %}"
+    data-site-sync-complete="{% url 'site-sync-relay-complete' %}"
+    data-site-sync-pull="{% url 'site-sync-relay-pull' %}"
+    data-site-sync-pull-complete="{% url 'site-sync-relay-pull-complete' %}"{% endif %}>
 
     {# Page layout #}
     {% block layout %}{% endblock %}
@@ -82,6 +88,9 @@
     {# Additional Javascript #}
     {% if copilot_enabled and request.user.is_authenticated %}
       <script src="{{ settings.NETBOX_COPILOT_URL }}" defer></script>
+    {% endif %}
+    {% if site_sync_browser_enabled %}
+      <script defer src="{% static_with_params 'site-sync-relay.js' v=settings.RELEASE.version %}"></script>
     {% endif %}
     {% block javascript %}{% endblock %}
 

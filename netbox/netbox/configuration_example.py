@@ -271,3 +271,6 @@ TIME_ZONE = 'UTC'
 # SITE_SYNC_SCHEDULE = {'frequency': 'weekly', 'weekday': 0, 'hour': 9, 'minute': 30}
 # SITE_SYNC_SCHEDULE = {'frequency': 'monthly', 'day': 15, 'hour': 9, 'minute': 30}
 # SITE_SYNC_WARNING_INTERVAL = {'amount': 2, 'unit': 'days'}  # hours / days / weeks / months
+# SITE_SYNC_TRANSPORT = 'server'  # server / browser / both
+# SITE_SYNC_RELAY_ORIGINS = ('https://slave.example.org',)  # Master: allowed operator browser origins.
+# SITE_SYNC_ENABLE_PULL = True  # Slave: allow signed Master edits to previously synchronized records.

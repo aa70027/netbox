@@ -5,12 +5,14 @@ from uuid import UUID
 from django.conf import settings
 from django.utils import timezone
 
+from .config import slave_configuration
 from .models import OutgoingState
 
 
-def slave_state(*, create=False):
+def slave_state(*, create=False, config=None):
+    config = config or slave_configuration()
     try:
-        recipient = UUID(str(settings.SITE_SYNC_MASTER_IDENTITY))
+        recipient = UUID(str(config.master_identity))
     except (AttributeError, ValueError):
         return None
     if create:
@@ -68,13 +70,14 @@ def warning_periods(anchor, now, interval):
 def public_status():
     if getattr(settings, 'SITE_SYNC_MODE', 'standalone') != 'slave':
         return None
-    state = slave_state()
+    config = slave_configuration()
+    state = slave_state(config=config)
     if state is None:
         return {'health': 'unknown', 'error': '', 'periods': 0, 'percent': 0}
     now = timezone.now()
     anchor = state.last_success or state.first_observed
     periods = warning_periods(
-        timezone.localtime(anchor), timezone.localtime(now), settings.SITE_SYNC_WARNING_INTERVAL,
+        timezone.localtime(anchor), timezone.localtime(now), config.warning_interval,
     )
     health = state.health
     if health == 'uploading' and (not state.last_attempt or now - state.last_attempt > timedelta(minutes=5)):

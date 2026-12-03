@@ -240,15 +240,17 @@ class SiteSynchronizationJob(JobRunner):
     def run(self, *args, **kwargs):
         from django.core.management import call_command
 
+        from site_sync.config import slave_configuration
         from site_sync.scheduling import scheduled_after, slave_state
 
         if settings.SITE_SYNC_MODE == 'master':
             call_command('reconcile_site_sync')
         elif settings.SITE_SYNC_MODE == 'slave':
-            state = slave_state(create=True)
-            if state and (
+            config = slave_configuration()
+            state = slave_state(create=True, config=config)
+            if config.transport in ('server', 'both') and state and (
                 state.pending_id or scheduled_after(
-                    timezone.localtime(), state.last_cycle or state.first_observed, settings.SITE_SYNC_SCHEDULE,
+                    timezone.localtime(), state.last_cycle or state.first_observed, config.schedule,
                 )
             ):
                 call_command('send_site_sync')

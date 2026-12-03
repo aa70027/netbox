@@ -6,32 +6,26 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.db import IntegrityError, transaction
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
+from django.utils.cache import patch_vary_headers
+from django.views.decorators.http import require_http_methods
 
-from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope
+from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope, receipt_signature
 
+from .credentials import peer_key
 from .models import IncomingChange, Peer, Receipt, ReceiveError
+from .reconcile import CABLE_ENDS, MODELS
 
 MAX_BATCH_BYTES = 512 * 1024
 MAX_CHANGES = 200
-SUPPORTED_MODELS = frozenset({
-    'dcim.site', 'dcim.region', 'dcim.sitegroup', 'dcim.location', 'dcim.rack',
-    'dcim.racktype', 'dcim.rackrole', 'dcim.device', 'dcim.devicetype', 'dcim.devicerole',
-    'dcim.manufacturer', 'dcim.platform', 'dcim.interface', 'dcim.cable', 'dcim.cabletermination',
-    'dcim.frontport', 'dcim.rearport', 'dcim.consoleport', 'dcim.consoleserverport',
-    'dcim.powerport', 'dcim.poweroutlet', 'ipam.ipaddress', 'ipam.prefix', 'ipam.iprange',
-    'ipam.vrf', 'ipam.vlan', 'ipam.vlangroup', 'ipam.role', 'tenancy.tenant', 'tenancy.tenantgroup',
-    'virtualization.virtualmachine', 'virtualization.cluster', 'virtualization.clustertype',
-    'virtualization.clustergroup', 'virtualization.vminterface',
-})
+
 
 
 def fail(code, status, sender=None):
     ReceiveError.objects.create(sender=sender, code=code)
-    return JsonResponse({'error': code}, status=status)
+    return JsonResponse({'error': 'invalid_authentication' if status == 403 else code}, status=status)
 
 
 def parse_changes(body):
@@ -48,13 +42,29 @@ def parse_changes(body):
         }:
             raise ValueError('Invalid change')
         model = entry['model']
-        if not isinstance(model, str) or model not in SUPPORTED_MODELS:
+        if not isinstance(model, str) or model not in MODELS:
             raise ValueError('Unknown or excluded model')
         revision = UUID(entry['revision'])
         deleted = entry['deleted']
         values = entry['values']
         if revision in result or type(deleted) is not bool or not isinstance(values, dict) or (deleted and values):
             raise ValueError('Invalid revision or values')
+        fields, relations = MODELS[model]
+        extra = set(CABLE_ENDS) if model == 'dcim.cable' else {'interface'} if model == 'ipam.ipaddress' else set()
+        if set(values) - (set(fields) | relations.keys() | extra):
+            raise ValueError('Unsupported change fields.')
+        for field, value in values.items():
+            if field in CABLE_ENDS:
+                if not isinstance(value, list) or len(value) > 64:
+                    raise ValueError('Invalid cable ends.')
+                for reference in value:
+                    UUID(reference)
+            elif field in relations or field in extra:
+                if value is not None:
+                    UUID(value)
+            elif value is not None and type(value) not in (bool, int, str):
+                raise ValueError('Invalid scalar value.')
+
         result[revision] = IncomingChange(
             record_id=UUID(entry['record_id']), revision=revision,
             base_revision=UUID(entry['base_revision']) if entry['base_revision'] is not None else None,
@@ -64,8 +74,47 @@ def parse_changes(body):
 
 
 @csrf_exempt
-@require_POST
+@require_http_methods(['POST', 'OPTIONS'])
 def inbox(request):
+    return relay_response(request, receive_batch)
+
+
+def relay_response(request, handler):
+    origin = request.headers.get('Origin')
+    if origin and origin not in getattr(settings, 'SITE_SYNC_RELAY_ORIGINS', ()):
+        return JsonResponse({'error': 'origin_not_allowed'}, status=403)
+    if request.method == 'OPTIONS':
+        if not origin or not request.is_secure() or getattr(settings, 'SITE_SYNC_MODE', '') != 'master':
+            return HttpResponse(status=403)
+        response = HttpResponse(status=204)
+        response['Access-Control-Allow-Methods'] = 'POST'
+        if request.headers.get('Access-Control-Request-Private-Network') == 'true':
+            response['Access-Control-Allow-Private-Network'] = 'true'
+        response['Access-Control-Allow-Headers'] = (
+            'Content-Type, X-Sync-Sender, X-Sync-Recipient, X-Sync-Message, X-Sync-Time, X-Sync-Signature'
+        )
+    else:
+        response = handler(request)
+    response['Cache-Control'] = 'no-store'
+    if origin:
+        response['Access-Control-Allow-Origin'] = origin
+        response['Access-Control-Expose-Headers'] = (
+            'X-Sync-Sender, X-Sync-Recipient, X-Sync-Message, X-Sync-Time, X-Sync-Signature'
+        )
+        patch_vary_headers(response, ('Origin',))
+    return response
+
+
+def signed_receipt(receipt, token, recipient, status):
+    return JsonResponse({
+        'status': 'received', 'message_id': receipt.message_id, 'records': receipt.record_count,
+        'proof': receipt_signature(
+            token.encode(), recipient, receipt.peer_id, receipt.message_id, receipt.digest, receipt.record_count,
+        ),
+    }, status=status)
+
+
+def receive_batch(request):
     """Accept signed batches into the inbox without mutating the operational database models."""
     if getattr(settings, 'SITE_SYNC_MODE', 'standalone') != 'master':
         return JsonResponse({'error': 'disabled'}, status=404)
@@ -98,7 +147,7 @@ def inbox(request):
         peer = Peer.objects.select_for_update().filter(identity=message.sender, enabled=True).first()
         if peer is None:
             return fail('unknown_peer', 403, message.sender)
-        token = settings.SITE_SYNC_PEER_KEYS.get(str(peer.identity))
+        token = peer_key(peer.identity)
         if not token:
             return fail('missing_peer_key', 403, message.sender)
         try:
@@ -113,7 +162,7 @@ def inbox(request):
         if receipt:
             if receipt.digest != digest:
                 return fail('message_id_conflict', 409, message.sender)
-            return JsonResponse({'status': 'received', 'message_id': message.message_id, 'records': receipt.record_count})
+            return signed_receipt(receipt, token, recipient, 200)
         try:
             changes = parse_changes(body)
         except (AttributeError, TypeError, ValueError, RecursionError):
@@ -133,4 +182,4 @@ def inbox(request):
             if IncomingChange.objects.filter(revision__in=changes).exists():
                 return fail('duplicate_revision', 409, message.sender)
             raise
-    return JsonResponse({'status': 'received', 'message_id': message.message_id, 'records': len(changes)}, status=202)
+    return signed_receipt(receipt, token, recipient, 202)

@@ -1,6 +1,8 @@
 from django import template
+from django.conf import settings
 from django.utils.translation import gettext as _
 
+from site_sync.config import slave_configuration
 from site_sync.scheduling import public_status
 
 register = template.Library()
@@ -31,3 +33,11 @@ def site_sync_status():
     periods = status['periods']
     status['warning_color'] = 'success' if periods == 0 else 'warning' if periods == 1 else 'danger'
     return {'sync_status': status}
+
+
+@register.simple_tag
+def site_sync_browser_enabled(user):
+    return (
+        user.is_superuser and settings.SITE_SYNC_MODE == 'slave'
+        and slave_configuration().transport in ('browser', 'both')
+    )

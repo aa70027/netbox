@@ -53,6 +53,10 @@
         <a href="{% url 'site-sync-report' %}" class="dropdown-item">
           <i class="dropdown-item-icon mdi mdi-sync" aria-hidden="true"></i> {% translate "Site synchronization" %}
         </a>
+      {% elif request.user.is_superuser and settings.SITE_SYNC_MODE == 'slave' %}
+        <a href="{% url 'site-sync-slave-settings' %}" class="dropdown-item">
+          <i class="dropdown-item-icon mdi mdi-sync" aria-hidden="true"></i> {% translate "Slave synchronization settings" %}
+        </a>
       {% endif %}
       <hr class="dropdown-divider" />
       <a href="{% url 'logout' %}" hx-disable="true" class="dropdown-item">

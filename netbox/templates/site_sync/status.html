@@ -1,5 +1,6 @@
 {% load i18n %}
 {% if sync_status %}
+  <div hx-get="{% url 'site-sync-status' %}" hx-trigger="every 15s" hx-swap="outerHTML">
   <div class="d-flex gap-3 align-items-center my-2">
     <span tabindex="0" title="{{ sync_status.connection_description }}" aria-label="{{ sync_status.connection_description }}">
       {% if sync_status.health == 'uploading' %}
@@ -21,4 +22,5 @@
       {{ warning_summary }}
     </div>
   {% endif %}
+  </div>
 {% endif %}
