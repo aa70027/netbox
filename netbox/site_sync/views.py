@@ -15,6 +15,7 @@ from django.views.decorators.http import require_http_methods
 from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope, receipt_signature
 
 from .credentials import peer_key
+from .custom_fields import WIRE_FIELD, validate_payload
 from .models import IncomingChange, Peer, Receipt, ReceiveError
 from .reconcile import CABLE_ENDS, GENERIC_RELATIONS, MODELS, deserialize_scalar
 
@@ -51,10 +52,15 @@ def parse_changes(body):
             raise ValueError('Invalid revision or values')
         fields, relations = MODELS[model]
         extra = set(CABLE_ENDS) if model == 'dcim.cable' else GENERIC_RELATIONS.get(model, {}).keys()
-        if set(values) - (set(fields) | relations.keys() | extra):
+        if set(values) - (set(fields) | relations.keys() | extra | {WIRE_FIELD}):
             raise ValueError('Unsupported change fields.')
         for field, value in values.items():
-            if field in CABLE_ENDS:
+            if field == WIRE_FIELD:
+                try:
+                    validate_payload(value)
+                except ValidationError as exc:
+                    raise ValueError('Invalid synchronized custom fields.') from exc
+            elif field in CABLE_ENDS:
                 if not isinstance(value, list) or len(value) > 64:
                     raise ValueError('Invalid cable ends.')
                 for reference in value:

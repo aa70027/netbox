@@ -13,6 +13,7 @@ from django.utils import timezone
 from core.site_sync import RevisionDecision, evaluate_revision
 from utilities.data import get_inclusive_integer_range_bounds
 
+from .custom_fields import WIRE_FIELD, export_values, merge_values
 from .models import ChangeOutcome, IncomingChange, Peer, SyncedRecord
 
 Status = ChangeOutcome.Status
@@ -349,6 +350,8 @@ def source_reference(label, local_id):
 def serialize_inventory(record, fields, relations, reference, label=None):
     label = label or record._meta.label_lower
     values = {name: scalar(record, name) for name in fields}
+    if custom_fields := export_values(record):
+        values[WIRE_FIELD] = custom_fields
     if label == 'virtualization.virtualmachine' and record.virtualdisks.exists():
         # NetBox derives the aggregate from VirtualDisk records. Synchronize only legacy standalone values.
         values['disk'] = None
@@ -419,11 +422,11 @@ def deserialize_scalar(model, field, value):
 def incoming_values(change, fields, relations, model, peer, *, omit=()):
     endpoints = CABLE_ENDS if change.model == 'dcim.cable' else ()
     generic = GENERIC_RELATIONS.get(change.model, {})
-    if not set(change.values) <= set(fields) | relations.keys() | set(endpoints) | generic.keys():
+    if not set(change.values) <= set(fields) | relations.keys() | set(endpoints) | generic.keys() | {WIRE_FIELD}:
         raise ValidationError('Unsupported fields.')
     values = {}
     for field, value in change.values.items():
-        if field in omit:
+        if field in omit or field == WIRE_FIELD:
             continue
         if field in endpoints:
             if not isinstance(value, list) or not 1 <= len(value) <= 64:
@@ -563,6 +566,8 @@ def apply_change(change, *, resolve=False):
                     staged = True
                 for field, value in values.items():
                     setattr(obj, field, value)
+                if WIRE_FIELD in change.values:
+                    obj.custom_field_data = merge_values(obj, change.values[WIRE_FIELD])
                 save_inventory_record(obj)
                 mapping.local_id = obj.pk
                 mapping.snapshot = snapshot(obj, fields, relations)

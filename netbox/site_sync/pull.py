@@ -19,6 +19,7 @@ from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope
 
 from .access import importing_replica
 from .credentials import peer_key
+from .custom_fields import WIRE_FIELD, merge_values
 from .models import ChangeOutcome, OutgoingState, Peer, ReplicaRecord, SyncedRecord
 from .reconcile import (
     CABLE_ENDS, CABLE_TERMINALS, DEFERRED_ADDRESS_FIELDS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
@@ -131,7 +132,7 @@ def receive_pull(request):
                 current = snapshot(obj, *MODELS[mapping.model]) if obj else {}
                 if any(
                     isinstance(value, dict) or isinstance(value, list) and any(isinstance(item, dict) for item in value)
-                    for value in current.values()
+                    for field, value in current.items() if field != WIRE_FIELD
                 ):
                     continue
                 if obj and current != mapping.snapshot:
@@ -204,7 +205,9 @@ def local_reference(local, identity, models):
 def assign_snapshot(obj, model, values, relations, local):
     generic = GENERIC_RELATIONS.get(model, {})
     for field, value in values.items():
-        if field in relations:
+        if field == WIRE_FIELD:
+            obj.custom_field_data = merge_values(obj, value)
+        elif field in relations:
             related = local_reference(local, value, (relations[field],)) if value is not None else None
             setattr(obj, f'{field}_id', related.pk if related else None)
         elif field in generic:
@@ -254,7 +257,7 @@ def accept_pull(source, master, data, local):
             continue
         fields, relations = MODELS[model]
         extra = set(CABLE_ENDS) if model == 'dcim.cable' else GENERIC_RELATIONS.get(model, {}).keys()
-        if not deleted and set(change['values']) != set(fields) | relations.keys() | extra:
+        if not deleted and (set(change['values']) - {WIRE_FIELD}) != set(fields) | relations.keys() | extra:
             continue
         cls = record_model(model)
         obj = cls.objects.select_for_update(of=('self',)).filter(pk=target[1]).first() if target else None

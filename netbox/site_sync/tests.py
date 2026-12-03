@@ -89,6 +89,13 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([lan]).status_code, 202)
         self.assertEqual(IncomingChange.objects.get().values, {'ssid': 'Test WLAN'})
 
+    def test_custom_field_payload_accepts_a_scalar_and_rejects_local_object_ids(self):
+        object_reference = self.change | {'values': {'custom_fields': {'related_device': ['object', 15]}}}
+        self.assertEqual(self.send([object_reference]).status_code, 400)
+        scalar = self.change | {'values': {'custom_fields': {'reference': ['text', 'OPS-42']}}}
+        self.assertEqual(self.send([scalar]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, scalar['values'])
+
     def test_insecure_and_standalone_requests_are_rejected(self):
         self.assertEqual(self.send([], secure=False).status_code, 400)
         with override_settings(SITE_SYNC_MODE='standalone'):
