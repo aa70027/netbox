@@ -170,7 +170,7 @@ class ReconciliationTest(TransactionTestCase):
         with patch.dict('site_sync.reconcile.DEFERRED_ADDRESS_FIELDS', {'dcim.site': {'group'}}):
             staged = apply_change(incoming)
         self.assertEqual(staged.status, ChangeOutcome.Status.PENDING)
-        self.assertEqual(staged.reason, 'deferred_address')
+        self.assertEqual(staged.reason, 'deferred_reference')
         self.assertIsNone(FixtureSite.objects.get(slug='office').group_id)
 
         group = FixtureSite.objects.create(name='Group', slug='group')
@@ -182,6 +182,28 @@ class ReconciliationTest(TransactionTestCase):
         staged.refresh_from_db()
         self.assertEqual(staged.status, ChangeOutcome.Status.APPLIED)
         self.assertEqual(FixtureSite.objects.get(slug='office').group_id, group.pk)
+
+    def test_custom_field_stages_only_optional_missing_references(self):
+        from types import SimpleNamespace
+        from .custom_fields import merge_values
+        from .exceptions import MissingDependency
+
+        values = {'peer': ['object', ['dcim.site', str(uuid4())]]}
+        field = SimpleNamespace(type='object', required=False, validate=lambda value: None)
+        with (
+            patch('site_sync.custom_fields.definitions', return_value={'peer': field}),
+            patch('site_sync.custom_fields.related_label', return_value='dcim.site'),
+        ):
+            def missing(identity, label):
+                raise MissingDependency('Missing referenced record.')
+
+            record = SimpleNamespace(custom_field_data={'local': 'keep'})
+            merged, deferred = merge_values(record, values, missing, {'dcim.site'}, defer_optional=True)
+            self.assertTrue(deferred)
+            self.assertEqual(merged, {'local': 'keep'})
+            field.required = True
+            with self.assertRaises(MissingDependency):
+                merge_values(record, values, missing, {'dcim.site'}, defer_optional=True)
 
     def test_rack_is_retried_after_its_site_arrives_and_resolves_local_foreign_key(self):
         rack = self.change(self.sender, {'name': 'Rack 1', 'site': str(self.record_id), 'location': None})

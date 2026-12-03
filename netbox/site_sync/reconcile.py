@@ -16,6 +16,7 @@ from core.site_sync import RevisionDecision, evaluate_revision
 from utilities.data import get_inclusive_integer_range_bounds
 
 from .custom_fields import WIRE_FIELD, export_values, merge_values
+from .exceptions import MissingDependency
 from .models import ChangeOutcome, IncomingChange, Peer, SyncedRecord
 
 Status = ChangeOutcome.Status
@@ -325,10 +326,6 @@ GENERIC_RELATIONS = {
 }
 
 
-class MissingDependency(ValidationError):
-    pass
-
-
 def scalar(record, field):
     value = getattr(record, field)
     if field == 'units':
@@ -552,7 +549,7 @@ def apply_change(change, *, resolve=False):
         current_values = snapshot(obj, fields, relations) if obj else {}
     current = mapping.revision if mapping else None
     decision = evaluate_revision(current, change.base_revision, change.revision)
-    deferred_retry = outcome and outcome.status == Status.PENDING and outcome.reason == 'deferred_address'
+    deferred_retry = outcome and outcome.status == Status.PENDING and outcome.reason in ('deferred_address', 'deferred_reference')
     if decision == RevisionDecision.ALREADY_APPLIED and not deferred_retry:
         return ChangeOutcome.objects.update_or_create(
             change=change, defaults={'status': Status.APPLIED, 'reason': ''},
@@ -592,9 +589,11 @@ def apply_change(change, *, resolve=False):
                 for field, value in values.items():
                     setattr(obj, field, value)
                 if WIRE_FIELD in change.values:
-                    obj.custom_field_data = merge_values(
+                    obj.custom_field_data, custom_deferred = merge_values(
                         obj, change.values[WIRE_FIELD], lambda identity, label: resolve_reference(identity, label, peer), MODELS,
+                        defer_optional=new,
                     )
+                    staged |= custom_deferred
                 save_inventory_record(obj)
                 mapping.local_id = obj.pk
                 mapping.snapshot = snapshot(obj, fields, relations)
@@ -604,7 +603,7 @@ def apply_change(change, *, resolve=False):
             mapping.save()
     except MissingDependency:
         return ChangeOutcome.objects.update_or_create(change=change, defaults={
-            'status': Status.PENDING, 'reason': 'deferred_address' if deferred_retry else 'missing_dependency',
+            'status': Status.PENDING, 'reason': outcome.reason if deferred_retry else 'missing_dependency',
         })[0]
     except (IntegrityError, ValidationError):
         return ChangeOutcome.objects.update_or_create(change=change, defaults={
@@ -613,7 +612,7 @@ def apply_change(change, *, resolve=False):
         })[0]
 
     return ChangeOutcome.objects.update_or_create(change=change, defaults={
-        'status': Status.PENDING if staged else Status.APPLIED, 'reason': 'deferred_address' if staged else '',
+        'status': Status.PENDING if staged else Status.APPLIED, 'reason': 'deferred_reference' if staged else '',
         'resolved_at': timezone.now() if resolve and not staged else None,
     })[0]
 

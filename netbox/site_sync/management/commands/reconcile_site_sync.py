@@ -32,7 +32,7 @@ class Command(BaseCommand):
         untouched = list(base.filter(outcome__isnull=True)[:options['limit']])
         retry = base.filter(
             outcome__status=ChangeOutcome.Status.PENDING,
-            outcome__reason__in=('missing_dependency', 'deferred_address'),
+            outcome__reason__in=('missing_dependency', 'deferred_address', 'deferred_reference'),
         )
         pending = list(retry[:options['limit'] - len(untouched)])
         for change in [*untouched, *pending]:

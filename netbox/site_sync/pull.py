@@ -9,7 +9,7 @@ import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Case, IntegerField, Value, When
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -20,6 +20,7 @@ from core.site_sync import InvalidSyncEnvelope, SyncDirection, SyncEnvelope
 from .access import importing_replica
 from .credentials import peer_key
 from .custom_fields import WIRE_FIELD, merge_values, validate_payload
+from .exceptions import MissingDependency
 from .models import ChangeOutcome, OutgoingState, Peer, ReplicaRecord, SyncedRecord
 from .reconcile import (
     CABLE_ENDS, CABLE_TERMINALS, DEFERRED_ADDRESS_FIELDS, GENERIC_RELATIONS, MODELS, delete_record, deserialize_scalar, record_model,
@@ -120,7 +121,11 @@ def receive_pull(request):
                 mapping = locked[identity]
                 if mapping.model not in MODELS:
                     continue
-                if ChangeOutcome.objects.filter(change__record_id=mapping.pk, status=ChangeOutcome.Status.CONFLICT).exists():
+                if ChangeOutcome.objects.filter(
+                    Q(status=ChangeOutcome.Status.CONFLICT)
+                    | Q(status=ChangeOutcome.Status.PENDING, reason__in=('deferred_address', 'deferred_reference')),
+                    change__record_id=mapping.pk,
+                ).exists():
                     continue
                 obj = record_model(mapping.model).objects.select_for_update(of=('self',)).filter(pk=mapping.local_id).first()
                 if not obj and mapping.local_id is not None:
@@ -199,19 +204,25 @@ def local_values(source, obj, fields, relations, master, label):
 
 def local_reference(local, identity, models):
     target = local.get(identity)
-    if not target or target[0] not in models:
-        raise ValidationError('Missing Slave relation.')
+    if not target:
+        raise MissingDependency('Missing Slave relation.')
+    if target[0] not in models:
+        raise ValidationError('Invalid Slave relation type.')
     obj = record_model(target[0]).objects.filter(pk=target[1]).first()
     if obj is None:
-        raise ValidationError('Missing Slave relation.')
+        raise MissingDependency('Missing Slave relation.')
     return obj
 
 
-def assign_snapshot(obj, model, values, relations, local):
+def assign_snapshot(obj, model, values, relations, local, *, defer_optional=False):
+    deferred = False
     generic = GENERIC_RELATIONS.get(model, {})
     for field, value in values.items():
         if field == WIRE_FIELD:
-            obj.custom_field_data = merge_values(obj, value, lambda identity, label: local_reference(local, identity, (label,)), MODELS)
+            obj.custom_field_data, deferred = merge_values(
+                obj, value, lambda identity, label: local_reference(local, identity, (label,)), MODELS,
+                defer_optional=defer_optional,
+            )
         elif field in relations:
             related = local_reference(local, value, (relations[field],)) if value is not None else None
             setattr(obj, f'{field}_id', related.pk if related else None)
@@ -223,6 +234,7 @@ def assign_snapshot(obj, model, values, relations, local):
             setattr(obj, field, [local_reference(local, terminal, CABLE_TERMINALS) for terminal in value])
         else:
             setattr(obj, field, deserialize_scalar(type(obj), field, value))
+    return deferred
 
 
 def digest(values):
@@ -291,9 +303,11 @@ def accept_pull(source, master, data, local):
                     if shared and new and missing_addresses:
                         accepted_values = accepted_values | dict.fromkeys(missing_addresses)
                         staged = True
-                    assign_snapshot(obj, model, accepted_values, relations, local)
+                    staged |= assign_snapshot(obj, model, accepted_values, relations, local, defer_optional=shared and new)
                     save_inventory_record(obj)
                     target = model, obj.pk
+                    if staged:
+                        accepted_values = local_values(source, obj, fields, relations, master, model)
                 if shared:
                     ReplicaRecord.objects.update_or_create(identity=identity, master=master, defaults={
                         'model': model, 'local_id': target[1] if target else None,

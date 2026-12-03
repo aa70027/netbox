@@ -4,6 +4,8 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
+from .exceptions import MissingDependency
+
 WIRE_FIELD = 'custom_fields'
 SUPPORTED_TYPES = frozenset({
     'text', 'longtext', 'integer', 'decimal', 'boolean', 'date', 'datetime', 'url', 'select', 'multiselect',
@@ -108,10 +110,11 @@ def validate_payload(values):
             raise ValidationError('Invalid synchronized custom field value.')
 
 
-def merge_values(record, values, resolve, supported_models):
+def merge_values(record, values, resolve, supported_models, *, defer_optional=False):
     validate_payload(values)
     available = definitions(record)
     merged = dict(record.custom_field_data) if hasattr(record, 'custom_field_data') else {}
+    deferred = False
     for name, (kind, value) in values.items():
         field = available.get(name)
         if not field or field.type != kind:
@@ -121,7 +124,16 @@ def merge_values(record, values, resolve, supported_models):
             if label not in supported_models or related_label(field) != label:
                 raise ValidationError('Custom field target model does not match the local definition.')
             if value is not None:
-                value = [resolve(identity, label).pk for identity in value] if kind == 'multiobject' else resolve(value, label).pk
+                try:
+                    value = (
+                        [resolve(identity, label).pk for identity in value]
+                        if kind == 'multiobject' else resolve(value, label).pk
+                    )
+                except MissingDependency:
+                    if not defer_optional or field.required:
+                        raise
+                    deferred = True
+                    continue
         field.validate(value)
         merged[name] = value
-    return merged
+    return merged, deferred
