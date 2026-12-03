@@ -113,6 +113,13 @@ class SiteSyncInboxTest(TestCase):
         self.assertEqual(self.send([reservation]).status_code, 202)
         self.assertEqual(IncomingChange.objects.get().values, reservation['values'])
 
+    def test_fhrp_inventory_excludes_authentication_keys(self):
+        group = self.change | {'model': 'ipam.fhrpgroup', 'values': {'group_id': 74, 'protocol': 'vrrp3'}}
+        with_key = group | {'values': group['values'] | {'auth_key': 'fixture-only'}}
+        self.assertEqual(self.send([with_key]).status_code, 400)
+        self.assertEqual(self.send([group]).status_code, 202)
+        self.assertEqual(IncomingChange.objects.get().values, group['values'])
+
     def test_insecure_and_standalone_requests_are_rejected(self):
         self.assertEqual(self.send([], secure=False).status_code, 400)
         with override_settings(SITE_SYNC_MODE='standalone'):

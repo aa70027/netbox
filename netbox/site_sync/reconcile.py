@@ -168,9 +168,14 @@ MODELS = {
         {'site': 'dcim.site', 'role': 'ipam.role', 'group': 'ipam.vlangroup',
          'qinq_svlan': 'ipam.vlan', 'tenant': 'tenancy.tenant'},
     ),
+    'ipam.vlantranslationpolicy': (('name', 'description'), {}),
+    'ipam.vlantranslationrule': (
+        ('local_vid', 'remote_vid', 'description'), {'policy': 'ipam.vlantranslationpolicy'},
+    ),
     'dcim.interface': (
         ('name', 'label', 'description', 'type', 'enabled', 'mgmt_only', 'speed', 'duplex', 'mtu', 'mark_connected', 'mode'),
-        {'device': 'dcim.device', 'module': 'dcim.module', 'untagged_vlan': 'ipam.vlan', 'qinq_svlan': 'ipam.vlan'},
+        {'device': 'dcim.device', 'module': 'dcim.module', 'untagged_vlan': 'ipam.vlan', 'qinq_svlan': 'ipam.vlan',
+         'vlan_translation_policy': 'ipam.vlantranslationpolicy'},
     ),
     'dcim.consoleport': (
         ('name', 'label', 'description', 'type', 'speed', 'mark_connected'), {'device': 'dcim.device', 'module': 'dcim.module'},
@@ -241,7 +246,8 @@ MODELS = {
     ),
     'virtualization.vminterface': (
         ('name', 'description', 'enabled', 'mtu', 'mode'),
-        {'virtual_machine': 'virtualization.virtualmachine', 'untagged_vlan': 'ipam.vlan', 'qinq_svlan': 'ipam.vlan'},
+        {'virtual_machine': 'virtualization.virtualmachine', 'untagged_vlan': 'ipam.vlan', 'qinq_svlan': 'ipam.vlan',
+         'vlan_translation_policy': 'ipam.vlantranslationpolicy'},
     ),
     'virtualization.virtualdisk': (
         ('name', 'description', 'size'), {'virtual_machine': 'virtualization.virtualmachine'},
@@ -260,6 +266,8 @@ MODELS = {
         ('start_address', 'end_address', 'status', 'description', 'mark_populated', 'mark_utilized'),
         {'vrf': 'ipam.vrf', 'role': 'ipam.role', 'tenant': 'tenancy.tenant'},
     ),
+    'ipam.fhrpgroup': (('group_id', 'name', 'protocol', 'description'), {}),
+    'ipam.fhrpgroupassignment': (('priority',), {'group': 'ipam.fhrpgroup'}),
     'ipam.ipaddress': (
         ('address', 'status', 'role', 'dns_name', 'description'),
         {'vrf': 'ipam.vrf', 'nat_inside': 'ipam.ipaddress', 'tenant': 'tenancy.tenant'},
@@ -310,6 +318,7 @@ INVENTORY_COMPONENTS = (
     'dcim.frontport', 'dcim.interface', 'dcim.poweroutlet', 'dcim.powerport', 'dcim.rearport',
 )
 GENERIC_RELATIONS = {
+    'ipam.fhrpgroupassignment': {'interface': ('interface', INTERFACE_MODELS)},
     'extras.taggeditem': {
         'object': ('content_object', tuple(label for label in MODELS if not label.startswith('extras.'))),
     },
@@ -319,7 +328,7 @@ GENERIC_RELATIONS = {
     },
     'wireless.wirelesslan': {'scope': ('scope', SCOPE_MODELS[:-1])},
     'circuits.circuittermination': {'termination': ('termination', (*SCOPE_MODELS[:-1], 'circuits.providernetwork'))},
-    'ipam.ipaddress': {'interface': ('assigned_object', INTERFACE_MODELS)},
+    'ipam.ipaddress': {'interface': ('assigned_object', (*INTERFACE_MODELS, 'ipam.fhrpgroup'))},
     'ipam.prefix': {'scope': ('scope', SCOPE_MODELS)},
     'ipam.vlangroup': {'scope': ('scope', (*SCOPE_MODELS, 'dcim.rackgroup', 'dcim.rack', 'virtualization.clustergroup'))},
     'virtualization.cluster': {'scope': ('scope', SCOPE_MODELS[:-1])},
