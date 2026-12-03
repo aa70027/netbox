@@ -1,0 +1,24 @@
+{% load i18n %}
+{% if sync_status %}
+  <div class="d-flex gap-3 align-items-center my-2">
+    <span tabindex="0" title="{{ sync_status.connection_description }}" aria-label="{{ sync_status.connection_description }}">
+      {% if sync_status.health == 'uploading' %}
+        <span class="spinner-grow spinner-grow-sm text-success" aria-hidden="true"></span>
+      {% else %}
+        <span class="text-{{ sync_status.connection_color }}" aria-hidden="true">●</span>
+      {% endif %}
+      {% translate "Master connection" %}
+    </span>
+    {% blocktranslate count count=sync_status.periods asvar warning_summary %}{{ count }} missed synchronization period{% plural %}{{ count }} missed synchronization periods{% endblocktranslate %}
+    <span tabindex="0" title="{{ warning_summary }}" aria-label="{{ warning_summary }}">
+      <span class="text-{{ sync_status.warning_color }}" aria-hidden="true">●</span>
+      {% translate "Synchronization warnings" %}
+    </span>
+  </div>
+  {% if sync_status.periods %}
+    <div class="alert alert-warning" role="alert">
+      {% translate "Master has not acknowledged a synchronization within the configured interval." %}
+      {{ warning_summary }}
+    </div>
+  {% endif %}
+{% endif %}

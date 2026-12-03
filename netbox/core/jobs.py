@@ -231,3 +231,28 @@ class SystemHousekeepingJob(JobRunner):
 
         # Cache the most recent release
         cache.set('latest_release', latest_release, None)
+
+
+class SiteSynchronizationJob(JobRunner):
+    class Meta:
+        name = 'Site synchronization'
+
+    def run(self, *args, **kwargs):
+        from django.core.management import call_command
+
+        from site_sync.scheduling import scheduled_after, slave_state
+
+        if settings.SITE_SYNC_MODE == 'master':
+            call_command('reconcile_site_sync')
+        elif settings.SITE_SYNC_MODE == 'slave':
+            state = slave_state(create=True)
+            if state and (
+                state.pending_id or scheduled_after(
+                    timezone.localtime(), state.last_cycle or state.first_observed, settings.SITE_SYNC_SCHEDULE,
+                )
+            ):
+                call_command('send_site_sync')
+
+
+if settings.SITE_SYNC_MODE != 'standalone':
+    system_job(interval=JobIntervalChoices.INTERVAL_MINUTELY)(SiteSynchronizationJob)

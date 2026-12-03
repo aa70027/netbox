@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 
 
 class Peer(models.Model):
@@ -86,3 +87,10 @@ class OutgoingState(models.Model):
     pending_id = models.UUIDField(null=True)
     pending = models.JSONField(default=list)
     last_success = models.DateTimeField(null=True)
+    first_observed = models.DateTimeField(default=timezone.now)
+    last_attempt = models.DateTimeField(null=True)
+    last_cycle = models.DateTimeField(null=True)
+    health = models.CharField(max_length=16, default='unknown')
+    error = models.CharField(max_length=32, blank=True)
+    cycle_sent = models.PositiveIntegerField(default=0)
+    remaining = models.PositiveIntegerField(default=0)

@@ -2,9 +2,11 @@
 {% load helpers %}
 {% load render_table from django_tables2 %}
 {% load i18n %}
+{% load site_sync_status %}
 
 {% block header %}
   {{ block.super }}
+  <div class="mx-3">{% site_sync_status %}</div>
   {% if new_release %}
     <div class="alert alert-info bg-info-subtle mx-3" role="alert">
       <div class="d-flex">

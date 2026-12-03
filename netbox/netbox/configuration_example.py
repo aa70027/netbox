@@ -260,3 +260,14 @@ SESSION_FILE_PATH = None
 
 # Time zone (default: UTC)
 TIME_ZONE = 'UTC'
+
+# Experimental site synchronization. Leave the mode as standalone until identities and keys are configured.
+# SITE_SYNC_MODE = 'slave'  # standalone / master / slave
+# SITE_SYNC_IDENTITY = '00000000-0000-0000-0000-000000000001'
+# SITE_SYNC_MASTER_IDENTITY = '00000000-0000-0000-0000-000000000002'
+# SITE_SYNC_MASTER_URLS = ('https://master.example.org/api/site-sync/inbox/',)
+# SITE_SYNC_MASTER_KEY = ''  # A unique secret shared with the registered Master.
+# SITE_SYNC_PEER_KEYS = {}  # Master only: mapping from Slave UUID strings to their unique secrets.
+# SITE_SYNC_SCHEDULE = {'frequency': 'weekly', 'weekday': 0, 'hour': 9, 'minute': 30}
+# SITE_SYNC_SCHEDULE = {'frequency': 'monthly', 'day': 15, 'hour': 9, 'minute': 30}
+# SITE_SYNC_WARNING_INTERVAL = {'amount': 2, 'unit': 'days'}  # hours / days / weeks / months

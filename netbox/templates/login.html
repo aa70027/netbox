@@ -3,6 +3,7 @@
 {% load form_helpers %}
 {% load static %}
 {% load i18n %}
+{% load site_sync_status %}
 
 {% block layout %}
 
@@ -22,6 +23,7 @@
         </div>
       </div>
 
+      {% site_sync_status %}
       {# Login banner #}
       {% if config.BANNER_LOGIN %}
         <div class="mb-5 text-center">

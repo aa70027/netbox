@@ -30,6 +30,8 @@ def prepare(source, recipient):
         return state.pending_id, state.pending
 
     changes = []
+    remaining = 0
+    batch_full = False
     for label, (fields, relations) in MODELS.items():
         rows = record_model(label).objects.order_by('pk').iterator()
         for row in rows:
@@ -53,6 +55,9 @@ def prepare(source, recipient):
             previous = state.acknowledged.get(identity)
             if previous and previous['digest'] == digest:
                 continue
+            remaining += 1
+            if batch_full:
+                continue
             change = {
                 'record_id': identity, 'revision': str(uuid4()),
                 'base_revision': previous['revision'] if previous else None,
@@ -61,16 +66,15 @@ def prepare(source, recipient):
             if len(changes) == MAX_CHANGES or len(encode([*changes, change])) > MAX_BATCH_BYTES:
                 if not changes:
                     raise CommandError(f'Record {identity} exceeds the batch size limit.')
-                break
+                batch_full = True
+                continue
             changes.append(change)
-        else:
-            continue
-        break
 
     # An empty batch is an authenticated heartbeat for successful contact with Master.
     state.pending_id = uuid4()
     state.pending = changes
-    state.save(update_fields=('pending_id', 'pending'))
+    state.remaining = remaining
+    state.save(update_fields=('pending_id', 'pending', 'remaining'))
     return state.pending_id, changes
 
 
@@ -84,10 +88,20 @@ def acknowledge(recipient, message_id):
             'revision': change['revision'],
             'digest': sha256(json.dumps(change['values'], sort_keys=True).encode()).hexdigest(),
         }
+    state.cycle_sent += len(state.pending)
+    state.remaining = max(0, state.remaining - len(state.pending))
+    state.last_success = timezone.now()
+    if not state.pending:
+        state.last_cycle = state.last_success
+        state.cycle_sent = 0
+    state.health = 'uploading' if state.remaining else 'complete'
+    state.error = ''
     state.pending_id = None
     state.pending = []
-    state.last_success = timezone.now()
-    state.save(update_fields=('acknowledged', 'pending_id', 'pending', 'last_success'))
+    state.save(update_fields=(
+        'acknowledged', 'pending_id', 'pending', 'last_success', 'last_cycle',
+        'cycle_sent', 'remaining', 'health', 'error',
+    ))
 
 
 class Command(BaseCommand):
@@ -111,6 +125,9 @@ class Command(BaseCommand):
                 raise CommandError('Master inbox URLs must use HTTPS without embedded credentials.')
 
         message_id, changes = prepare(source, recipient)
+        OutgoingState.objects.filter(recipient=recipient, pending_id=message_id).update(
+            health='uploading', error='', last_attempt=timezone.now(),
+        )
         body = encode(changes)
         envelope = SyncEnvelope.sign(
             token.encode(), source, recipient, message_id, SyncDirection.PUSH,
@@ -125,9 +142,13 @@ class Command(BaseCommand):
             'X-Sync-Signature': envelope.signature,
         }
         failures = []
+        contacted = False
+        authentication_error = False
         for url in urls:
             try:
                 response = requests.post(url, data=body, headers=headers, timeout=(5, 15), allow_redirects=False)
+                contacted = True
+                authentication_error |= response.status_code in (401, 403)
                 if response.status_code in (200, 202):
                     receipt = response.json()
                     if (
@@ -140,4 +161,8 @@ class Command(BaseCommand):
                 failures.append(f'HTTP {response.status_code}')
             except (requests.RequestException, ValueError, AttributeError) as exc:
                 failures.append(type(exc).__name__)
+        OutgoingState.objects.filter(recipient=recipient, pending_id=message_id).update(
+            health='error' if contacted else 'unreachable',
+            error='authentication' if authentication_error else 'upload' if contacted else 'network',
+        )
         raise CommandError(f'Master did not accept the batch ({", ".join(failures)}). Batch retained for retry.')

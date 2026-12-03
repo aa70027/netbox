@@ -1,4 +1,5 @@
 {% load i18n %}
+{% load site_sync_status %}
 <div class="card-header px-2 py-1">
   <h3 class="card-title flex-fill">{% translate "Notifications" %}</h3>
   {% if notifications %}
@@ -10,6 +11,7 @@
     </a>
   {% endif %}
 </div>
+<div class="px-2">{% site_sync_status %}</div>
 <div class="list-group list-group-flush list-group-hoverable" style="min-width: 300px">
   {% for notification in notifications %}
     <div class="list-group-item p-2">

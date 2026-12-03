@@ -231,6 +231,26 @@ SITE_SYNC_PEER_KEYS = getattr(configuration, 'SITE_SYNC_PEER_KEYS', {})
 SITE_SYNC_MASTER_IDENTITY = getattr(configuration, 'SITE_SYNC_MASTER_IDENTITY', None)
 SITE_SYNC_MASTER_KEY = getattr(configuration, 'SITE_SYNC_MASTER_KEY', '')
 SITE_SYNC_MASTER_URLS = getattr(configuration, 'SITE_SYNC_MASTER_URLS', ())
+SITE_SYNC_SCHEDULE = {
+    'frequency': 'continuous', 'hour': 0, 'minute': 0, 'weekday': 0, 'day': 1,
+    **getattr(configuration, 'SITE_SYNC_SCHEDULE', {}),
+}
+SITE_SYNC_WARNING_INTERVAL = {
+    'amount': 2, 'unit': 'days', **getattr(configuration, 'SITE_SYNC_WARNING_INTERVAL', {}),
+}
+if SITE_SYNC_MODE not in ('standalone', 'master', 'slave'):
+    raise ImproperlyConfigured('SITE_SYNC_MODE must be standalone, master or slave.')
+if SITE_SYNC_MODE == 'slave':
+    if SITE_SYNC_SCHEDULE['frequency'] not in ('continuous', 'weekly', 'monthly') or any(
+        type(SITE_SYNC_SCHEDULE[key]) is not int or not start <= SITE_SYNC_SCHEDULE[key] <= stop
+        for key, start, stop in (('hour', 0, 23), ('minute', 0, 59), ('weekday', 0, 6), ('day', 1, 31))
+    ):
+        raise ImproperlyConfigured('Invalid SITE_SYNC_SCHEDULE.')
+    if (
+        SITE_SYNC_WARNING_INTERVAL['unit'] not in ('hours', 'days', 'weeks', 'months')
+        or type(SITE_SYNC_WARNING_INTERVAL['amount']) is not int or SITE_SYNC_WARNING_INTERVAL['amount'] < 1
+    ):
+        raise ImproperlyConfigured('Invalid SITE_SYNC_WARNING_INTERVAL.')
 WEBHOOK_DEFAULT_TIMEOUT = getattr(configuration, 'WEBHOOK_DEFAULT_TIMEOUT', 60)
 validate_webhook_default_timeout(WEBHOOK_DEFAULT_TIMEOUT, parse_job_timeout(RQ_DEFAULT_TIMEOUT))
 DISK_BASE_UNIT = getattr(configuration, 'DISK_BASE_UNIT', 1000)

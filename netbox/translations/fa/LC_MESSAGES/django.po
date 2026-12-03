@@ -20776,3 +20776,39 @@ msgstr "تصمیم تعارض ذخیره شد."
 
 msgid "Review the current record again before applying the incoming change."
 msgstr "پیش از اعمال تغییر دریافتی، رکورد فعلی را دوباره بررسی کنید."
+
+msgid "Master is reachable. All queued changes have been received."
+msgstr "Master در دسترس است و همهٔ تغییرات صف دریافت شده‌اند."
+
+msgid "Master synchronization is in progress."
+msgstr "ارسال به Master در جریان است."
+
+msgid "Master is unreachable. The batch will be retried."
+msgstr "Master در دسترس نیست. ارسال بسته دوباره امتحان می‌شود."
+
+msgid "Master is reachable, but the batch was not accepted."
+msgstr "Master در دسترس است، اما بسته پذیرفته نشد."
+
+msgid "Master connectivity has not been confirmed."
+msgstr "دسترسی به Master هنوز تأیید نشده است."
+
+msgid "Authentication failed."
+msgstr "احراز هویت ناموفق بود."
+
+msgid "%(detail)s Upload progress: %(percent)s%%."
+msgstr "%(detail)s پیشرفت ارسال: %(percent)s٪."
+
+msgid "Master connection"
+msgstr "ارتباط با Master"
+
+msgid "Synchronization warnings"
+msgstr "هشدارهای همگام‌سازی"
+
+msgid "Master has not acknowledged a synchronization within the configured interval."
+msgstr "در بازهٔ تنظیم‌شده، تأییدی برای همگام‌سازی از Master دریافت نشده است."
+
+#, python-format
+msgid "%(count)s missed synchronization period"
+msgid_plural "%(count)s missed synchronization periods"
+msgstr[0] "%(count)s دورهٔ ازدست‌رفتهٔ همگام‌سازی"
+msgstr[1] "%(count)s دورهٔ ازدست‌رفتهٔ همگام‌سازی"
