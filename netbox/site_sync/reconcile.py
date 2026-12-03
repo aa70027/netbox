@@ -59,12 +59,21 @@ MODELS = {
         ('model', 'part_number', 'description', 'weight', 'weight_unit', 'airflow', 'cooling_method', 'end_of_life'),
         {'manufacturer': 'dcim.manufacturer'},
     ),
+    'virtualization.clustertype': (('name', 'slug', 'description'), {}),
+    'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
+    'virtualization.cluster': (
+        ('name', 'status', 'description'),
+        {
+            'type': 'virtualization.clustertype', 'group': 'virtualization.clustergroup', 'tenant': 'tenancy.tenant',
+        },
+    ),
     'dcim.device': (
         ('name', 'serial', 'asset_tag', 'description', 'status', 'position', 'face'),
         {
             'site': 'dcim.site', 'location': 'dcim.location', 'rack': 'dcim.rack', 'role': 'dcim.devicerole',
             'device_type': 'dcim.devicetype', 'platform': 'dcim.platform', 'tenant': 'tenancy.tenant',
             'primary_ip4': 'ipam.ipaddress', 'primary_ip6': 'ipam.ipaddress', 'oob_ip': 'ipam.ipaddress',
+            'cluster': 'virtualization.cluster',
         },
     ),
     'dcim.modulebay': (
@@ -135,14 +144,6 @@ MODELS = {
         ('role', 'description'), {'virtual_circuit': 'circuits.virtualcircuit', 'interface': 'dcim.interface'},
     ),
     'dcim.cable': (('type', 'status', 'label', 'color', 'length', 'length_unit', 'profile'), {}),
-    'virtualization.clustertype': (('name', 'slug', 'description'), {}),
-    'virtualization.clustergroup': (('name', 'slug', 'description'), {}),
-    'virtualization.cluster': (
-        ('name', 'status', 'description'),
-        {
-            'type': 'virtualization.clustertype', 'group': 'virtualization.clustergroup', 'tenant': 'tenancy.tenant',
-        },
-    ),
     'virtualization.virtualmachine': (
         ('name', 'status', 'description', 'serial', 'vcpus', 'memory', 'disk', 'start_on_boot'),
         {

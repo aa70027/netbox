@@ -164,6 +164,25 @@ class ReconciliationTest(TransactionTestCase):
         self.assertEqual(apply_change(delete).status, ChangeOutcome.Status.APPLIED)
 
 
+    def test_reconciler_retries_a_staged_record_when_its_optional_reference_arrives(self):
+        dependency_id = uuid4()
+        incoming = self.change(self.sender, {'name': 'Office', 'slug': 'office', 'group': str(dependency_id)})
+        with patch.dict('site_sync.reconcile.DEFERRED_ADDRESS_FIELDS', {'dcim.site': {'group'}}):
+            staged = apply_change(incoming)
+        self.assertEqual(staged.status, ChangeOutcome.Status.PENDING)
+        self.assertEqual(staged.reason, 'deferred_address')
+        self.assertIsNone(FixtureSite.objects.get(slug='office').group_id)
+
+        group = FixtureSite.objects.create(name='Group', slug='group')
+        SyncedRecord.objects.create(
+            identity=dependency_id, owner=self.sender, model='dcim.sitegroup', local_id=group.pk, revision=uuid4(),
+        )
+        with patch('site_sync.reconcile.record_model', return_value=FixtureSite):
+            call_command('reconcile_site_sync', stdout=StringIO())
+        staged.refresh_from_db()
+        self.assertEqual(staged.status, ChangeOutcome.Status.APPLIED)
+        self.assertEqual(FixtureSite.objects.get(slug='office').group_id, group.pk)
+
     def test_rack_is_retried_after_its_site_arrives_and_resolves_local_foreign_key(self):
         rack = self.change(self.sender, {'name': 'Rack 1', 'site': str(self.record_id), 'location': None})
         rack.model = 'dcim.rack'
